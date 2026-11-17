@@ -6,11 +6,10 @@
 
 ## Quick Start (Windows — Double-Click & Run)
 
-1. Download **`Ritual Remembrance-1.0.0-win.zip`** from the [Releases](https://github.com/Consumer5000/ritual-remembrance/releases) page.
-2. Extract the zip to any folder on your PC.
-3. Double-click **`Ritual Remembrance.exe`**.
+1. Extract **`Ritual Remembrance-1.0.0-win.zip`** (built via `npm run pack:win` into `release/`) to any folder on your PC.
+2. Double-click **`Ritual Remembrance.exe`**.
    > *Note: Because the executable is unsigned, Windows SmartScreen may show "Windows protected your PC" on first launch — click **More info → Run anyway**.*
-4. Click **Folders → Select Photo Folder from Computer...** to load your own `JPG`, `PNG`, `WebP`, or `GIF` collections (or explore the built-in 216-photo starter archive immediately).
+3. Click **Folders → Select Photo Folder from Computer...** to load your own `JPG`, `PNG`, `WebP`, or `GIF` collections (or explore the built-in 216-photo starter archive immediately).
 
 ---
 
