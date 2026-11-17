@@ -6,8 +6,13 @@
   "main": "dist-electron/main.js",
   "author": "Ritual Remembrance",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Consumer5000/ritual-remembrance.git"
+  },
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
+    "start": "npm run build && electron .",
     "build:web": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "npm run build:web && npm run build:electron",
