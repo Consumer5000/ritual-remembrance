@@ -1,0 +1,61 @@
+{
+  "name": "ritual-remembrance",
+  "productName": "Ritual Remembrance",
+  "version": "1.0.0",
+  "description": "Ritual Remembrance — 3D Architectural & Cosmic Photo Sanctuary",
+  "main": "dist-electron/main.js",
+  "author": "Ritual Remembrance",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build:web": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:web && npm run build:electron",
+    "electron:dev": "npm run build:electron && electron .",
+    "pack:win": "npm run build && electron-builder --win zip dir --x64",
+    "test:metadata": "node --experimental-strip-types scripts/test-metadata.mjs"
+  },
+  "dependencies": {
+    "exifr": "^7.1.3",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/three": "^0.170.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  },
+  "build": {
+    "appId": "com.ritualremembrance.app",
+    "productName": "Ritual Remembrance",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": ["x64"]
+        },
+        {
+          "target": "dir",
+          "arch": ["x64"]
+        }
+      ],
+      "signAndEditExecutable": false
+    }
+  }
+}
