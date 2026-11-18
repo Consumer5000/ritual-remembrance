@@ -1,4 +1,22 @@
-export type SupportedExtension = 'jpg' | 'jpeg' | 'png' | 'webp' | 'gif';
+export type SupportedExtension =
+  | 'jpg'
+  | 'jpeg'
+  | 'png'
+  | 'webp'
+  | 'gif'
+  | 'mp4'
+  | 'm4v'
+  | 'mov'
+  | 'webm'
+  | 'mkv'
+  | 'ogv';
+
+export type MediaType = 'image' | 'video';
+
+export type MediaFilter = 'all' | 'photos' | 'videos' | 'gifs';
+
+export const VIDEO_EXTENSIONS: SupportedExtension[] = ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'ogv'];
+export const IMAGE_EXTENSIONS: SupportedExtension[] = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
 
 export type ColorLabel = 'none' | 'red' | 'amber' | 'emerald' | 'azure' | 'violet';
 
@@ -53,9 +71,16 @@ export interface PhotoItem {
   isAnimatedGif?: boolean;
   isDemo?: boolean;
   hasOriginalBackup?: boolean;
+  mediaType: MediaType;
+  durationSec?: number;
+  hasAudio?: boolean;
+  /** True while a poster/thumbnail still has to be generated in the renderer (videos, GIF, WebP). */
+  needsThumb?: boolean;
+  /** True when the video codec can't be decoded by Chromium (e.g. some HEVC/ProRes files). */
+  unplayable?: boolean;
 }
 
-export type WorldId = 'gallery' | 'space' | 'timeline' | 'maze';
+export type WorldId = 'gallery' | 'space' | 'timeline' | 'maze' | 'doorways';
 
 export type SpaceClusterMode =
   | 'color-vibe'
@@ -103,6 +128,23 @@ export interface AppSettings {
   fov: number;
   autoTourIntervalSec: number;
   showCaptionsIn3D: boolean;
+  /** Include video files (mp4, mov, webm, mkv...) in the worlds. */
+  showVideos: boolean;
+  /** Include GIF files in the worlds. */
+  showGifs: boolean;
+  /** Animate GIFs / animated WebP on the walls (off = still first frame). */
+  animateGifs: boolean;
+  /** Videos near you play automatically (off = they play only while you aim at them). */
+  autoplayVideos: boolean;
+  /** Video sound comes from the frame's position in 3D. */
+  spatialAudio: boolean;
+  videoVolume: number;
+  /** How many videos may play at once (GPU decode budget). */
+  maxLiveVideos: number;
+  cinematicBloom: boolean;
+  collideWithWalls: boolean;
+  /** Doorway Halls: split folders with lots of files into Year / Month doorways. */
+  autoSplitLargeFolders: boolean;
 }
 
 export interface WorldPlacement {

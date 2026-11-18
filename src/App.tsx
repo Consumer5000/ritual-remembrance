@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Building2,
   Compass,
+  DoorOpen,
+  Film,
   FolderPlus,
   Frame,
   GitBranch,
@@ -14,8 +16,9 @@ import {
   Search,
   Sliders,
   Sparkles,
-  Star,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -23,6 +26,7 @@ import {
   BillboardMode,
   FrameStyle,
   MazeSubMode,
+  MediaFilter,
   PhotoItem,
   PhotoMetadataPatch,
   SpaceClusterMode,
@@ -32,17 +36,25 @@ import {
 } from './types/photo';
 import { generateStarterLibrary } from './data/demoLibrary';
 import {
+  buildDoorwayWorld,
   buildGalleryWorld,
   buildMazeWorld,
   buildSpaceWorld,
   buildTimelineTownWorld,
 } from './worlds/worldLayouts';
+import { buildFolderTree } from './worlds/folderTree';
 import { Canvas3DWorld } from './components/Canvas3DWorld';
 import { PhotoInspectorModal } from './components/PhotoInspectorModal';
 import { MinimapRadar } from './components/MinimapRadar';
 import { processBrowserFileList } from './utils/browserFolderLoader';
 import { sharedTextureStreamer } from './utils/textureStreamer';
 import { getDemoPhotoDataUrl } from './utils/proceduralArtTexture';
+import {
+  captureVideoFrame,
+  createTaskQueue,
+  generateThumbForMedia,
+  toPayload,
+} from './utils/mediaThumbnailer';
 
 declare global {
   interface Window {
@@ -68,6 +80,20 @@ declare global {
         patch: PhotoMetadataPatch,
         options: { keepOriginalBackup?: boolean; writeXmpSidecar?: boolean }
       ) => Promise<{ updated: PhotoItem; undoStack: UndoRecord[] }>;
+      saveGeneratedThumb: (
+        photoId: string,
+        payload: {
+          thumb256Base64: string;
+          thumb1024Base64: string;
+          dominantHex: string;
+          secondaryHex?: string;
+          dominantHsl: { h: number; s: number; l: number };
+          width?: number;
+          height?: number;
+          durationSec?: number;
+          unplayable?: boolean;
+        }
+      ) => Promise<{ updated?: PhotoItem }>;
       undo: () => Promise<{
         restored?: PhotoItem;
         removedPhotoId?: string;
@@ -80,6 +106,50 @@ declare global {
       ) => () => void;
     };
   }
+}
+
+const SETTINGS_STORAGE_KEY = 'ritual_remembrance_settings_v2';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  frameStyle: 'classic-mat',
+  dynamicRoomLighting: true,
+  billboardMode: 'recommended',
+  readOnlyMode: false,
+  keepOriginalBackups: true,
+  writeXmpSidecar: false,
+  moveSpeed: 7.5,
+  mouseSensitivity: 1.0,
+  fov: 68,
+  autoTourIntervalSec: 6,
+  showCaptionsIn3D: true,
+  showVideos: true,
+  showGifs: true,
+  animateGifs: true,
+  autoplayVideos: true,
+  spatialAudio: true,
+  videoVolume: 0.65,
+  maxLiveVideos: 6,
+  cinematicBloom: true,
+  collideWithWalls: true,
+  autoSplitLargeFolders: true,
+};
+
+function loadInitialSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function formatDurationShort(sec?: number): string {
+  if (!sec || !Number.isFinite(sec)) return '';
+  const total = Math.round(sec);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 export const App: React.FC = () => {
@@ -98,6 +168,12 @@ export const App: React.FC = () => {
     useState<SpaceClusterMode>('color-vibe');
   const [mazeSubMode, setMazeSubMode] = useState<MazeSubMode>('labyrinth');
   const [hallwayScrubberPct, setHallwayScrubberPct] = useState(0);
+
+  // World 5: Doorway Halls state
+  const [doorwayNodeId, setDoorwayNodeId] = useState<string>('folder:root');
+  const [arrivalFromChildId, setArrivalFromChildId] = useState<string | null>(null);
+  const [isDoorwayFading, setIsDoorwayFading] = useState(false);
+  const pendingPhotoTeleportRef = useRef<string | null>(null);
 
   // Guided Auto-Tour ("Screensaver Mode" — Feature #1)
   const [isAutoTourActive, setIsAutoTourActive] = useState(false);
@@ -127,6 +203,7 @@ export const App: React.FC = () => {
   const [filterFavoritesOnly, setFilterFavoritesOnly] = useState(false);
   const [filterFolder, setFilterFolder] = useState<string>('all');
   const [filterMinRating, setFilterMinRating] = useState<number>(0);
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>('all');
 
   // Teleport request state
   const [teleportTarget, setTeleportTarget] = useState<{
@@ -135,20 +212,15 @@ export const App: React.FC = () => {
     nonce: number;
   } | null>(null);
 
-  // App Settings (including Frame & Matting Customization — Feature #3)
-  const [settings, setSettings] = useState<AppSettings>({
-    frameStyle: 'classic-mat',
-    dynamicRoomLighting: true,
-    billboardMode: 'recommended',
-    readOnlyMode: false,
-    keepOriginalBackups: true,
-    writeXmpSidecar: false,
-    moveSpeed: 7.5,
-    mouseSensitivity: 1.0,
-    fov: 68,
-    autoTourIntervalSec: 6,
-    showCaptionsIn3D: true,
-  });
+  // App Settings persisted in localStorage
+  const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore
+    }
+  }, [settings]);
 
   const browserDirInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -163,7 +235,7 @@ export const App: React.FC = () => {
       }
     });
     const unsub = window.ritualAPI.onScanProgress((data) => {
-      setScanStatus(`Indexing ${data.scanned} / ${data.total} photos...`);
+      setScanStatus(`Indexing ${data.scanned} / ${data.total} items...`);
       if (data.scanned >= data.total) {
         setTimeout(() => setScanStatus(null), 1200);
       }
@@ -171,19 +243,136 @@ export const App: React.FC = () => {
     return unsub;
   }, []);
 
-  // Keyboard world switchers (1-4) and Auto-Tour toggle (T)
+  // Background thumbnail/poster generator for videos, GIFs, and WebP
+  const thumbQueueRef = useRef(createTaskQueue(2));
+  const queuedThumbIdsRef = useRef(new Set<string>());
+  const pendingThumbPatchesRef = useRef(new Map<string, Partial<PhotoItem>>());
+
+  useEffect(() => {
+    const flushTimer = window.setInterval(() => {
+      if (pendingThumbPatchesRef.current.size === 0) return;
+      const batch = new Map(pendingThumbPatchesRef.current);
+      pendingThumbPatchesRef.current.clear();
+      setPhotos((prev) =>
+        prev.map((p) => {
+          const patch = batch.get(p.id);
+          return patch ? { ...p, ...patch } : p;
+        })
+      );
+      for (const id of batch.keys()) {
+        sharedTextureStreamer.invalidatePhoto(id);
+      }
+    }, 1000);
+    return () => clearInterval(flushTimer);
+  }, []);
+
+  useEffect(() => {
+    for (const p of photos) {
+      if (!p.needsThumb || p.isDemo || !p.fullUrl) continue;
+      if (queuedThumbIdsRef.current.has(p.id)) continue;
+      queuedThumbIdsRef.current.add(p.id);
+      thumbQueueRef.current.push(async () => {
+        const gen = await generateThumbForMedia(p.fullUrl!, p.mediaType, p.fileName);
+        if (window.ritualAPI) {
+          try {
+            const payload = {
+              ...toPayload(gen),
+              dominantHex: gen.dominantHex,
+              secondaryHex: gen.secondaryHex,
+              dominantHsl: gen.dominantHsl,
+              width: gen.width,
+              height: gen.height,
+              durationSec: gen.durationSec,
+              unplayable: gen.unplayable,
+            };
+            const res = await window.ritualAPI.saveGeneratedThumb(p.id, payload);
+            if (res?.updated) {
+              pendingThumbPatchesRef.current.set(p.id, res.updated);
+              return;
+            }
+          } catch {
+            // Fall through to in-memory dataURL patch
+          }
+        }
+        pendingThumbPatchesRef.current.set(p.id, {
+          thumb256Url: gen.thumb256,
+          thumb1024Url: gen.thumb1024,
+          dominantHex: gen.dominantHex,
+          secondaryHex: gen.secondaryHex,
+          dominantHsl: gen.dominantHsl,
+          width: gen.width || p.width,
+          height: gen.height || p.height,
+          aspectRatio: Number(
+            ((gen.width || p.width) / Math.max(1, gen.height || p.height)).toFixed(4)
+          ),
+          durationSec: gen.durationSec ?? p.durationSec,
+          unplayable: gen.unplayable,
+          needsThumb: false,
+        });
+      });
+    }
+  }, [photos]);
+
+  const handleCaptureVideoPoster = useCallback(
+    async (photoId: string, videoEl: HTMLVideoElement) => {
+      const gen = captureVideoFrame(videoEl);
+      if (!gen) return;
+      if (window.ritualAPI) {
+        try {
+          const res = await window.ritualAPI.saveGeneratedThumb(photoId, {
+            ...toPayload(gen),
+            dominantHex: gen.dominantHex,
+            secondaryHex: gen.secondaryHex,
+            dominantHsl: gen.dominantHsl,
+            width: gen.width,
+            height: gen.height,
+            durationSec: gen.durationSec,
+          });
+          if (res?.updated) {
+            sharedTextureStreamer.invalidatePhoto(photoId);
+            setPhotos((prev) => prev.map((p) => (p.id === photoId ? res.updated! : p)));
+            return;
+          }
+        } catch {
+          // fall through
+        }
+      }
+      sharedTextureStreamer.invalidatePhoto(photoId);
+      setPhotos((prev) =>
+        prev.map((p) =>
+          p.id === photoId
+            ? {
+                ...p,
+                thumb256Url: gen.thumb256,
+                thumb1024Url: gen.thumb1024,
+                dominantHex: gen.dominantHex,
+                secondaryHex: gen.secondaryHex,
+                dominantHsl: gen.dominantHsl,
+              }
+            : p
+        )
+      );
+    },
+    []
+  );
+
+  // Keyboard world switchers (1-5), Auto-Tour (T), Billboard (B), Spatial Audio Mute (M)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'VIDEO') return;
       if (selectedPhotoId) return;
 
       if (e.key === '1' && !e.shiftKey) setWorldId('gallery');
       if (e.key === '2' && !e.shiftKey) setWorldId('space');
       if (e.key === '3' && !e.shiftKey) setWorldId('timeline');
       if (e.key === '4' && !e.shiftKey) setWorldId('maze');
+      if (e.key === '5' && !e.shiftKey) setWorldId('doorways');
       if (e.key === 't' || e.key === 'T') {
         setIsAutoTourActive((prev) => !prev);
+      }
+      if (e.key === 'm' || e.key === 'M') {
+        setSettings((s) => ({ ...s, spatialAudio: !s.spatialAudio }));
       }
       if (e.key === 'b' || e.key === 'B') {
         setSettings((s) => ({
@@ -212,6 +401,13 @@ export const App: React.FC = () => {
   const filteredPhotos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return photos.filter((p) => {
+      if (!settings.showVideos && p.mediaType === 'video') return false;
+      if (!settings.showGifs && p.extension === 'gif') return false;
+      if (mediaFilter === 'photos' && (p.mediaType === 'video' || p.extension === 'gif')) {
+        return false;
+      }
+      if (mediaFilter === 'videos' && p.mediaType !== 'video') return false;
+      if (mediaFilter === 'gifs' && p.extension !== 'gif' && !p.isAnimatedGif) return false;
       if (filterFavoritesOnly && !p.favorite) return false;
       if (filterFolder !== 'all' && p.folderName !== filterFolder) return false;
       if (filterMinRating > 0 && p.rating < filterMinRating) return false;
@@ -224,36 +420,100 @@ export const App: React.FC = () => {
         (p.year && String(p.year).includes(q))
       );
     });
-  }, [photos, searchQuery, filterFavoritesOnly, filterFolder, filterMinRating]);
+  }, [
+    photos,
+    settings.showVideos,
+    settings.showGifs,
+    mediaFilter,
+    searchQuery,
+    filterFavoritesOnly,
+    filterFolder,
+    filterMinRating,
+  ]);
 
-  const activePhotosForWorld = filteredPhotos.length > 0 ? filteredPhotos : photos;
+  // Layout signature so favoriting/rating/thumbnail updates don't rebuild the 3D world
+  const layoutSignature = useMemo(() => {
+    const includeHue = worldId === 'space' && spaceClusterMode === 'color-vibe';
+    return filteredPhotos
+      .map(
+        (p) =>
+          `${p.id}:${p.dateTaken}:${p.folderPath}:${p.aspectRatio}${
+            includeHue ? `:${p.dominantHex}` : ''
+          }`
+      )
+      .join('|');
+  }, [filteredPhotos, worldId, spaceClusterMode]);
+
+  const stablePhotosForLayoutRef = useRef<PhotoItem[]>(filteredPhotos);
+  const lastLayoutSigRef = useRef<string>('');
+  if (lastLayoutSigRef.current !== layoutSignature) {
+    lastLayoutSigRef.current = layoutSignature;
+    stablePhotosForLayoutRef.current = filteredPhotos;
+  }
+  const layoutPhotos = stablePhotosForLayoutRef.current;
+
+  // Folder Tree for World 5 (Doorway Halls)
+  const folderTree = useMemo(
+    () =>
+      buildFolderTree(layoutPhotos, {
+        autoSplit: settings.autoSplitLargeFolders,
+        threshold: 60,
+      }),
+    [layoutSignature, settings.autoSplitLargeFolders]
+  );
+
+  // Keep doorwayNodeId valid if folders change
+  useEffect(() => {
+    if (!folderTree.nodes.has(doorwayNodeId)) {
+      setDoorwayNodeId(folderTree.rootId);
+      setArrivalFromChildId(null);
+    }
+  }, [folderTree, doorwayNodeId]);
+
+  const handleEnterDoorway = useCallback(
+    (targetNodeId: string, isBack?: boolean) => {
+      if (!folderTree.nodes.has(targetNodeId)) return;
+      setIsAutoTourActive(false);
+      setIsDoorwayFading(true);
+      const prevNodeId = doorwayNodeId;
+      window.setTimeout(() => {
+        setArrivalFromChildId(isBack ? prevNodeId : null);
+        setDoorwayNodeId(targetNodeId);
+        window.setTimeout(() => setIsDoorwayFading(false), 180);
+      }, 140);
+    },
+    [folderTree, doorwayNodeId]
+  );
 
   // Build active 3D world layout
   const worldLayout = useMemo(() => {
     switch (worldId) {
       case 'gallery':
-        return buildGalleryWorld(activePhotosForWorld, settings.billboardMode);
+        return buildGalleryWorld(layoutPhotos, settings.billboardMode);
       case 'space':
-        return buildSpaceWorld(
-          activePhotosForWorld,
-          spaceClusterMode,
-          settings.billboardMode
-        );
+        return buildSpaceWorld(layoutPhotos, spaceClusterMode, settings.billboardMode);
       case 'timeline':
-        return buildTimelineTownWorld(activePhotosForWorld, settings.billboardMode);
+        return buildTimelineTownWorld(layoutPhotos, settings.billboardMode);
       case 'maze':
-        return buildMazeWorld(
-          activePhotosForWorld,
-          mazeSubMode,
+        return buildMazeWorld(layoutPhotos, mazeSubMode, settings.billboardMode);
+      case 'doorways':
+        return buildDoorwayWorld(
+          layoutPhotos,
+          folderTree,
+          doorwayNodeId,
+          arrivalFromChildId,
           settings.billboardMode
         );
     }
   }, [
     worldId,
-    activePhotosForWorld,
+    layoutSignature,
     spaceClusterMode,
     mazeSubMode,
     settings.billboardMode,
+    folderTree,
+    doorwayNodeId,
+    arrivalFromChildId,
   ]);
 
   const uniqueFolderNames = useMemo(
@@ -263,42 +523,63 @@ export const App: React.FC = () => {
 
   const onThisDayPhotos = useMemo(
     () =>
-      photos.filter((p) => p.isOnThisDay).length > 0
-        ? photos.filter((p) => p.isOnThisDay)
-        : photos.filter((p) => p.favorite).slice(0, 8),
-    [photos]
+      filteredPhotos.filter((p) => p.isOnThisDay).length > 0
+        ? filteredPhotos.filter((p) => p.isOnThisDay)
+        : filteredPhotos.filter((p) => p.favorite).slice(0, 8),
+    [filteredPhotos]
   );
 
-  // Teleport helper to fly directly in front of any photo in the current world
+  const flyToPlacement = useCallback((pl: WorldPlacement) => {
+    setIsAutoTourActive(false);
+    const [px, py, pz] = pl.position;
+    if (pl.isBillboard) {
+      const len = Math.sqrt(px * px + pz * pz) || 1;
+      const vx = px + (px / len) * 3.2;
+      const vz = pz + (pz / len) * 3.2;
+      setTeleportTarget({
+        position: [vx, py, vz],
+        lookAt: [px, py, pz],
+        nonce: Date.now(),
+      });
+    } else {
+      const rotY = pl.rotation[1];
+      const nx = Math.sin(rotY);
+      const nz = Math.cos(rotY);
+      setTeleportTarget({
+        position: [px + nx * 2.8, 1.7, pz + nz * 2.8],
+        lookAt: [px, py, pz],
+        nonce: Date.now(),
+      });
+    }
+  }, []);
+
+  // Teleport helper to fly directly in front of any photo in the current world (switches doorway hall first if needed)
   const handleTeleportToPhoto = useCallback(
     (photoId: string) => {
-      const pl = worldLayout.placements.find((x) => x.photoId === photoId);
-      if (!pl) return;
-      setIsAutoTourActive(false);
-
-      const [px, py, pz] = pl.position;
-      if (pl.isBillboard) {
-        const len = Math.sqrt(px * px + pz * pz) || 1;
-        const vx = px + (px / len) * 3.2;
-        const vz = pz + (pz / len) * 3.2;
-        setTeleportTarget({
-          position: [vx, py, vz],
-          lookAt: [px, py, pz],
-          nonce: Date.now(),
-        });
-      } else {
-        const rotY = pl.rotation[1];
-        const nx = Math.sin(rotY);
-        const nz = Math.cos(rotY);
-        setTeleportTarget({
-          position: [px + nx * 2.8, 1.7, pz + nz * 2.8],
-          lookAt: [px, py, pz],
-          nonce: Date.now(),
-        });
+      if (worldId === 'doorways') {
+        const targetNode = folderTree.photoToNodeId.get(photoId);
+        if (targetNode && targetNode !== doorwayNodeId) {
+          pendingPhotoTeleportRef.current = photoId;
+          setArrivalFromChildId(null);
+          setDoorwayNodeId(targetNode);
+          return;
+        }
       }
+      const pl = worldLayout.placements.find((x) => x.photoId === photoId);
+      if (pl) flyToPlacement(pl);
     },
-    [worldLayout]
+    [worldId, folderTree, doorwayNodeId, worldLayout, flyToPlacement]
   );
+
+  useEffect(() => {
+    const pendingId = pendingPhotoTeleportRef.current;
+    if (!pendingId) return;
+    const pl = worldLayout.placements.find((x) => x.photoId === pendingId);
+    if (pl) {
+      pendingPhotoTeleportRef.current = null;
+      flyToPlacement(pl);
+    }
+  }, [worldLayout, flyToPlacement]);
 
   const handleTeleportToXZ = useCallback(
     (x: number, z: number) => {
@@ -332,7 +613,6 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Browser / Demo Library fallback with full 50-step Undo support
       const prevRecord: UndoRecord = {
         id: `undo-${Date.now()}`,
         timestamp: new Date().toISOString(),
@@ -436,6 +716,7 @@ export const App: React.FC = () => {
     if (window.ritualAPI) {
       const res = await window.ritualAPI.selectFolder();
       if (res && res.photos.length > 0) {
+        queuedThumbIdsRef.current.clear();
         setPhotos(res.photos);
         setFolders(res.folders);
         setUndoStack(res.undoStack || []);
@@ -454,11 +735,12 @@ export const App: React.FC = () => {
     const { folderName, photos: loaded } = await processBrowserFileList(
       fileList,
       (done, total) => {
-        setScanStatus(`Indexing ${done} / ${total} photos...`);
+        setScanStatus(`Indexing ${done} / ${total} items...`);
       }
     );
     setScanStatus(null);
     if (loaded.length > 0) {
+      queuedThumbIdsRef.current.clear();
       setPhotos(loaded);
       setFolders([folderName]);
     }
@@ -467,17 +749,35 @@ export const App: React.FC = () => {
   const selectedPhoto = selectedPhotoId ? photosById.get(selectedPhotoId) || null : null;
 
   const handleInspectorPrevNext = (dir: -1 | 1) => {
-    if (!selectedPhotoId) return;
-    const list = activePhotosForWorld;
-    const idx = list.findIndex((p) => p.id === selectedPhotoId);
+    if (!selectedPhotoId || filteredPhotos.length === 0) return;
+    const idx = filteredPhotos.findIndex((p) => p.id === selectedPhotoId);
     if (idx === -1) return;
-    const nextIdx = (idx + dir + list.length) % list.length;
-    setSelectedPhotoId(list[nextIdx].id);
+    const nextIdx = (idx + dir + filteredPhotos.length) % filteredPhotos.length;
+    setSelectedPhotoId(filteredPhotos[nextIdx].id);
   };
+
+  // Breadcrumb trail for Doorway Halls
+  const doorwayBreadcrumbs = useMemo(() => {
+    const trail: { id: string; name: string }[] = [];
+    let cur = folderTree.nodes.get(doorwayNodeId);
+    while (cur) {
+      trail.unshift({ id: cur.id, name: cur.name });
+      cur = cur.parentId ? folderTree.nodes.get(cur.parentId) : undefined;
+    }
+    return trail;
+  }, [folderTree, doorwayNodeId]);
+
+  const activeDoorwayNode =
+    folderTree.nodes.get(doorwayNodeId) || folderTree.nodes.get(folderTree.rootId);
+
+  const videoCount = useMemo(
+    () => filteredPhotos.filter((p) => p.mediaType === 'video').length,
+    [filteredPhotos]
+  );
+  const photoCount = filteredPhotos.length - videoCount;
 
   return (
     <div className="ritual-app-shell">
-      {/* Hidden directory picker for Browser/Preview mode */}
       <input
         ref={browserDirInputRef}
         type="file"
@@ -499,12 +799,14 @@ export const App: React.FC = () => {
             <div className="brand-sub">
               <span>{currentRoomTitle}</span>
               <span>·</span>
-              <span>{activePhotosForWorld.length} Memories</span>
+              <span>
+                {photoCount} Photos{videoCount > 0 ? ` · ${videoCount} Videos` : ''}
+              </span>
             </div>
           </div>
         </div>
 
-        {/* 4 World Switcher Tabs */}
+        {/* 5 World Switcher Tabs */}
         <nav className="world-tabs" aria-label="3D Worlds">
           <button
             type="button"
@@ -557,6 +859,19 @@ export const App: React.FC = () => {
             <GitBranch size={15} />
             <span>4 · Labyrinth & Hallway</span>
           </button>
+
+          <button
+            type="button"
+            id="world-tab-doorways"
+            className={`world-tab-btn ${worldId === 'doorways' ? 'active' : ''}`}
+            onClick={() => {
+              setIsAutoTourActive(false);
+              setWorldId('doorways');
+            }}
+          >
+            <DoorOpen size={15} />
+            <span>5 · Doorway Halls</span>
+          </button>
         </nav>
 
         {/* Right Action Controls */}
@@ -592,7 +907,7 @@ export const App: React.FC = () => {
             onClick={() =>
               setActiveDrawer((d) => (d === 'folders' ? 'none' : 'folders'))
             }
-            title="Select Local Photo Folders"
+            title="Select Local Photo & Video Folders"
           >
             <FolderPlus size={15} />
             <span>Folders</span>
@@ -618,10 +933,10 @@ export const App: React.FC = () => {
             onClick={() =>
               setActiveDrawer((d) => (d === 'settings' ? 'none' : 'settings'))
             }
-            title="Frames, Matting, Lighting & Safety Settings"
+            title="Videos, GIFs, Frames, Lighting & Safety Settings"
           >
             <Sliders size={15} />
-            <span>Frames & Style</span>
+            <span>Style & Media</span>
           </button>
 
           {undoStack.length > 0 && (
@@ -756,7 +1071,7 @@ export const App: React.FC = () => {
                     const pct = Number(e.target.value);
                     setHallwayScrubberPct(pct);
                     const totalZ =
-                      Math.ceil(activePhotosForWorld.length / 2) * 3.2;
+                      Math.ceil(filteredPhotos.length / 2) * 3.2;
                     const targetZ = 4 - (pct / 100) * totalZ;
                     setTeleportTarget({
                       position: [0, 1.7, targetZ],
@@ -766,6 +1081,53 @@ export const App: React.FC = () => {
                   }}
                 />
               </div>
+            )}
+          </div>
+        )}
+
+        {worldId === 'doorways' && (
+          <div className="subbar-pills">
+            <span className="subbar-label">FOLDER PATH:</span>
+            {doorwayBreadcrumbs.map((crumb, idx) => (
+              <React.Fragment key={crumb.id}>
+                {idx > 0 && <span className="breadcrumb-sep">/</span>}
+                <button
+                  type="button"
+                  className={`subbar-pill ${
+                    crumb.id === doorwayNodeId ? 'selected' : ''
+                  }`}
+                  onClick={() => handleEnterDoorway(crumb.id, true)}
+                >
+                  <span>{crumb.name}</span>
+                </button>
+              </React.Fragment>
+            ))}
+            {activeDoorwayNode && activeDoorwayNode.childIds.length > 0 && (
+              <>
+                <span className="subbar-label" style={{ marginLeft: 10 }}>
+                  DOORWAYS HERE:
+                </span>
+                {activeDoorwayNode.childIds.map((cid) => {
+                  const child = folderTree.nodes.get(cid);
+                  if (!child) return null;
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      className="subbar-pill"
+                      onClick={() => handleEnterDoorway(cid, false)}
+                    >
+                      <i
+                        className="pill-color-dot"
+                        style={{ background: child.accentHex }}
+                      />
+                      <span>
+                        {child.name} ({child.totalCount})
+                      </span>
+                    </button>
+                  );
+                })}
+              </>
             )}
           </div>
         )}
@@ -793,7 +1155,32 @@ export const App: React.FC = () => {
           setCurrentRoomTitle(roomTitle);
         }}
         onAutoTourPhotoChange={setAutoTourPhoto}
+        onEnterDoorway={handleEnterDoorway}
       />
+
+      {/* Doorway portal transition veil */}
+      <div className={`doorway-fade-veil ${isDoorwayFading ? 'visible' : ''}`} />
+
+      {/* Empty Filter State Overlay */}
+      {filteredPhotos.length === 0 && (
+        <div className="empty-filter-banner">
+          <p>No items match the current search or media filters.</p>
+          <button
+            type="button"
+            className="btn-primary-gold"
+            onClick={() => {
+              setSearchQuery('');
+              setFilterFavoritesOnly(false);
+              setFilterFolder('all');
+              setFilterMinRating(0);
+              setMediaFilter('all');
+              setSettings((s) => ({ ...s, showVideos: true, showGifs: true }));
+            }}
+          >
+            Reset Filters
+          </button>
+        </div>
+      )}
 
       {/* Scan Progress Toast */}
       {scanStatus && <div className="scan-progress-pill">{scanStatus}</div>}
@@ -813,7 +1200,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Hover Tooltip HUD when aiming at a photograph in 3D */}
+      {/* Hover Tooltip HUD when aiming at a photograph or video in 3D */}
       {!isAutoTourActive && hoveredInfo && settings.showCaptionsIn3D && (
         <div className="hover-photo-card">
           <div
@@ -823,6 +1210,17 @@ export const App: React.FC = () => {
           <div className="hover-meta">
             <div className="hover-title-row">
               <strong>{hoveredInfo.photo.title}</strong>
+              {hoveredInfo.photo.mediaType === 'video' && (
+                <span className="hover-video-pill">
+                  ▶ VIDEO{' '}
+                  {hoveredInfo.photo.durationSec
+                    ? formatDurationShort(hoveredInfo.photo.durationSec)
+                    : ''}
+                </span>
+              )}
+              {hoveredInfo.photo.isAnimatedGif && (
+                <span className="hover-video-pill">GIF</span>
+              )}
               {hoveredInfo.photo.favorite && (
                 <Heart size={13} fill="#f5b841" color="#f5b841" />
               )}
@@ -854,11 +1252,19 @@ export const App: React.FC = () => {
             <strong>Space / C</strong> Ascend / Descend
           </span>
         )}
+        {worldId === 'doorways' && (
+          <span>
+            <strong>Walk Into Arch</strong> Enter Folder Doorway
+          </span>
+        )}
         <span>
-          <strong>Click Photo</strong> Full-Res & XMP Editor
+          <strong>Click Frame</strong> Inspect & Edit
         </span>
         <span>
-          <strong>B</strong> Billboard Mode ({settings.billboardMode})
+          <strong>B</strong> Billboards ({settings.billboardMode})
+        </span>
+        <span>
+          <strong>M</strong> 3D Audio ({settings.spatialAudio ? 'On' : 'Muted'})
         </span>
       </div>
 
@@ -871,15 +1277,15 @@ export const App: React.FC = () => {
         onTeleportToXZ={handleTeleportToXZ}
       />
 
-      {/* Side Drawers (On This Day Portal, Folder Manager, Search/Filter, Frame & Lighting Customizer) */}
+      {/* Side Drawers */}
       {activeDrawer !== 'none' && (
         <aside className="side-drawer">
           <div className="drawer-header">
             <h2>
               {activeDrawer === 'onThisDay' && 'On This Day Portal'}
-              {activeDrawer === 'folders' && 'Photo Folders & Archive'}
+              {activeDrawer === 'folders' && 'Photo & Video Folders'}
               {activeDrawer === 'search' && 'Search, Filter & Teleport'}
-              {activeDrawer === 'settings' && 'Frames, Lighting & Safeguards'}
+              {activeDrawer === 'settings' && 'Videos, GIFs, Frames & Style'}
             </h2>
             <button
               type="button"
@@ -893,20 +1299,27 @@ export const App: React.FC = () => {
           {activeDrawer === 'onThisDay' && (
             <div className="drawer-body">
               <p className="drawer-lead">
-                Photographs captured on this calendar day across previous years
-                (or top archival highlights). Click any memory to fly directly to
+                Memories captured on this calendar day across previous years
+                (or top archival highlights). Click any item to fly directly to
                 its place in the 3D world or inspect at full resolution.
               </p>
               <div className="drawer-photo-list">
                 {onThisDayPhotos.map((p) => (
                   <div key={p.id} className="drawer-photo-item">
-                    <img
-                      src={
-                        p.thumb256Url ||
-                        (p.isDemo ? getDemoPhotoDataUrl(p, 256) : '')
-                      }
-                      alt={p.title}
-                    />
+                    <div className="drawer-thumb-wrap">
+                      <img
+                        src={
+                          p.thumb256Url ||
+                          (p.isDemo ? getDemoPhotoDataUrl(p, 256) : '')
+                        }
+                        alt={p.title}
+                      />
+                      {p.mediaType === 'video' && (
+                        <span className="drawer-video-badge">
+                          ▶ {formatDurationShort(p.durationSec)}
+                        </span>
+                      )}
+                    </div>
                     <div className="drawer-photo-info">
                       <strong>{p.title}</strong>
                       <span>
@@ -939,8 +1352,8 @@ export const App: React.FC = () => {
           {activeDrawer === 'folders' && (
             <div className="drawer-body">
               <p className="drawer-lead">
-                Load any local folder of JPG, PNG, WebP, or GIF photographs.
-                Thumbnails and dominant HSL colors are cached automatically.
+                Load any local folder of JPG, PNG, WebP, GIF, MP4, MOV, WebM, or MKV media.
+                Subfolders automatically become walk-through portals in Doorway Halls (World 5).
               </p>
               <button
                 type="button"
@@ -949,7 +1362,7 @@ export const App: React.FC = () => {
                 onClick={handleAddFolderClick}
               >
                 <FolderPlus size={16} />
-                <span>Select Photo Folder from Computer...</span>
+                <span>Select Folder from Computer...</span>
               </button>
 
               <div className="folder-list-section">
@@ -984,7 +1397,7 @@ export const App: React.FC = () => {
                   return (
                     <div key={name} className="collection-stat-row">
                       <span>{name}</span>
-                      <strong>{count} photos</strong>
+                      <strong>{count} items</strong>
                     </div>
                   );
                 })}
@@ -999,7 +1412,7 @@ export const App: React.FC = () => {
                     setFolders(['Starter Sanctuary Archive (216 Curated Works)']);
                   }}
                 >
-                  Restore Built-in 216-Photo Curated Demo Archive
+                  Restore Built-in 216-Item Curated Demo Archive
                 </button>
               )}
             </div>
@@ -1019,17 +1432,15 @@ export const App: React.FC = () => {
 
               <div className="filter-row-split">
                 <div className="form-group">
-                  <label>Collection / Folder</label>
+                  <label>Media Type</label>
                   <select
-                    value={filterFolder}
-                    onChange={(e) => setFilterFolder(e.target.value)}
+                    value={mediaFilter}
+                    onChange={(e) => setMediaFilter(e.target.value as MediaFilter)}
                   >
-                    <option value="all">All Folders ({photos.length})</option>
-                    {uniqueFolderNames.map((fn) => (
-                      <option key={fn} value={fn}>
-                        {fn}
-                      </option>
-                    ))}
+                    <option value="all">All Media</option>
+                    <option value="photos">Still Photos Only</option>
+                    <option value="videos">Videos Only</option>
+                    <option value="gifs">GIFs Only</option>
                   </select>
                 </div>
 
@@ -1047,6 +1458,21 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
+              <div className="form-group">
+                <label>Collection / Folder</label>
+                <select
+                  value={filterFolder}
+                  onChange={(e) => setFilterFolder(e.target.value)}
+                >
+                  <option value="all">All Folders ({photos.length})</option>
+                  {uniqueFolderNames.map((fn) => (
+                    <option key={fn} value={fn}>
+                      {fn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <label className="checkbox-row">
                 <input
                   type="checkbox"
@@ -1057,19 +1483,26 @@ export const App: React.FC = () => {
               </label>
 
               <div className="eyebrow-label">
-                MATCHING PHOTOGRAPHS ({filteredPhotos.length})
+                MATCHING ITEMS ({filteredPhotos.length})
               </div>
 
               <div className="drawer-photo-list">
                 {filteredPhotos.slice(0, 60).map((p) => (
                   <div key={p.id} className="drawer-photo-item">
-                    <img
-                      src={
-                        p.thumb256Url ||
-                        (p.isDemo ? getDemoPhotoDataUrl(p, 256) : '')
-                      }
-                      alt={p.title}
-                    />
+                    <div className="drawer-thumb-wrap">
+                      <img
+                        src={
+                          p.thumb256Url ||
+                          (p.isDemo ? getDemoPhotoDataUrl(p, 256) : '')
+                        }
+                        alt={p.title}
+                      />
+                      {p.mediaType === 'video' && (
+                        <span className="drawer-video-badge">
+                          ▶ {formatDurationShort(p.durationSec)}
+                        </span>
+                      )}
+                    </div>
                     <div className="drawer-photo-info">
                       <strong>{p.title}</strong>
                       <span>
@@ -1102,6 +1535,114 @@ export const App: React.FC = () => {
 
           {activeDrawer === 'settings' && (
             <div className="drawer-body">
+              <div className="settings-section-card">
+                <div className="eyebrow-label">
+                  <Film size={12} /> VIDEOS & ANIMATED GIFS
+                </div>
+
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={settings.showVideos}
+                    onChange={(e) =>
+                      setSettings((s) => ({ ...s, showVideos: e.target.checked }))
+                    }
+                  />
+                  <span>Show Videos in 3D Worlds (MP4, MOV, WebM, MKV)</span>
+                </label>
+
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={settings.showGifs}
+                    onChange={(e) =>
+                      setSettings((s) => ({ ...s, showGifs: e.target.checked }))
+                    }
+                  />
+                  <span>Show GIF Files in 3D Worlds</span>
+                </label>
+
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={settings.animateGifs}
+                    onChange={(e) =>
+                      setSettings((s) => ({ ...s, animateGifs: e.target.checked }))
+                    }
+                  />
+                  <span>Animate GIFs & WebP on Walls (Off = Static First Frame)</span>
+                </label>
+
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={settings.autoplayVideos}
+                    onChange={(e) =>
+                      setSettings((s) => ({
+                        ...s,
+                        autoplayVideos: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Autoplay Nearby Videos in 3D (Off = Play Only When Aimed At)</span>
+                </label>
+
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={settings.spatialAudio}
+                    onChange={(e) =>
+                      setSettings((s) => ({
+                        ...s,
+                        spatialAudio: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>
+                    {settings.spatialAudio ? <Volume2 size={14} /> : <VolumeX size={14} />}{' '}
+                    3D Positional Audio from Video Frames (Hotkey: M)
+                  </span>
+                </label>
+
+                <div className="form-group">
+                  <label>
+                    Video Volume ({Math.round(settings.videoVolume * 100)}%)
+                  </label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={settings.videoVolume}
+                    onChange={(e) =>
+                      setSettings((s) => ({
+                        ...s,
+                        videoVolume: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label>
+                    Simultaneous Live Videos ({settings.maxLiveVideos} active decoders)
+                  </label>
+                  <input
+                    type="range"
+                    min={1}
+                    max={12}
+                    step={1}
+                    value={settings.maxLiveVideos}
+                    onChange={(e) =>
+                      setSettings((s) => ({
+                        ...s,
+                        maxLiveVideos: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
               <div className="form-group">
                 <label>
                   <Frame size={13} /> Photo Frame & Matting Style
@@ -1155,6 +1696,48 @@ export const App: React.FC = () => {
               <label className="checkbox-row">
                 <input
                   type="checkbox"
+                  checked={settings.cinematicBloom}
+                  onChange={(e) =>
+                    setSettings((s) => ({
+                      ...s,
+                      cinematicBloom: e.target.checked,
+                    }))
+                  }
+                />
+                <span>Cinematic Post-Processing Bloom Glow</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={settings.collideWithWalls}
+                  onChange={(e) =>
+                    setSettings((s) => ({
+                      ...s,
+                      collideWithWalls: e.target.checked,
+                    }))
+                  }
+                />
+                <span>Solid Architectural Walls (Prevent Walking Through Walls)</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={settings.autoSplitLargeFolders}
+                  onChange={(e) =>
+                    setSettings((s) => ({
+                      ...s,
+                      autoSplitLargeFolders: e.target.checked,
+                    }))
+                  }
+                />
+                <span>Doorway Halls: Split Large Folders (60+) into Year / Month Doors</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
                   checked={settings.dynamicRoomLighting}
                   onChange={(e) =>
                     setSettings((s) => ({
@@ -1163,9 +1746,7 @@ export const App: React.FC = () => {
                     }))
                   }
                 />
-                <span>
-                  Tint Room Accent Lighting from Dominant Photo Colors
-                </span>
+                <span>Tint Room Accent Lighting from Dominant Photo Colors</span>
               </label>
 
               <label className="checkbox-row">
@@ -1193,7 +1774,7 @@ export const App: React.FC = () => {
                     }))
                   }
                 />
-                <span>Also Write `.xmp` Sidecar File Alongside Image</span>
+                <span>Also Write `.xmp` Sidecar File Alongside Images</span>
               </label>
 
               <label className="checkbox-row">
@@ -1231,7 +1812,7 @@ export const App: React.FC = () => {
 
               <div className="form-group">
                 <label>
-                  Guided Auto-Tour Pause ({settings.autoTourIntervalSec}s per photo)
+                  Guided Auto-Tour Pause ({settings.autoTourIntervalSec}s per item)
                 </label>
                 <input
                   type="range"
@@ -1252,7 +1833,7 @@ export const App: React.FC = () => {
         </aside>
       )}
 
-      {/* Full-Resolution Photo Inspector & XMP/Rename Editor Modal */}
+      {/* Full-Resolution Photo / Video Inspector & XMP/Rename Editor Modal */}
       {selectedPhoto && (
         <PhotoInspectorModal
           photo={selectedPhoto}
@@ -1265,6 +1846,7 @@ export const App: React.FC = () => {
           onTeleportToPhoto={handleTeleportToPhoto}
           onShowInExplorer={(fp) => window.ritualAPI?.showInExplorer(fp)}
           onOpenExternalApp={(fp) => window.ritualAPI?.openExternalApp(fp)}
+          onCaptureVideoPoster={handleCaptureVideoPoster}
         />
       )}
     </div>

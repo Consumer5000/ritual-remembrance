@@ -1,50 +1,40 @@
 import exifr from 'exifr';
-import { PhotoItem, SupportedExtension } from '../types/photo';
+import {
+  IMAGE_EXTENSIONS,
+  MediaType,
+  PhotoItem,
+  SupportedExtension,
+  VIDEO_EXTENSIONS,
+} from '../types/photo';
+import { sampleCanvasColors } from './colorSampling';
 
-const SUPPORTED = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
+const VIDEO_SET = new Set<string>(VIDEO_EXTENSIONS);
+const SUPPORTED = new Set<string>([...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS]);
 
-function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  let h = 0;
-  let s = 0;
-  const l = (max + min) / 2;
-
-  if (max !== min) {
-    const d = max - min;
-    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    switch (max) {
-      case rn:
-        h = (gn - bn) / d + (gn < bn ? 6 : 0);
-        break;
-      case gn:
-        h = (bn - rn) / d + 2;
-        break;
-      case bn:
-        h = (rn - gn) / d + 4;
-        break;
+async function isAnimatedImageFile(file: File, ext: string): Promise<boolean> {
+  if (ext !== 'gif' && ext !== 'webp') return false;
+  try {
+    const slice = await file.slice(0, 65536).arrayBuffer();
+    const bytes = new Uint8Array(slice);
+    if (ext === 'webp') {
+      if (bytes.length > 20 && String.fromCharCode(...bytes.slice(12, 16)) === 'VP8X') {
+        return (bytes[20] & 0x02) !== 0;
+      }
+      return false;
     }
-    h /= 6;
+    const text = new TextDecoder('latin1').decode(bytes);
+    if (text.includes('NETSCAPE2.0') || text.includes('ANIMEXTS1.0')) return true;
+    let gceCount = 0;
+    for (let i = 0; i + 2 < bytes.length; i++) {
+      if (bytes[i] === 0x21 && bytes[i + 1] === 0xf9) {
+        gceCount++;
+        if (gceCount > 1) return true;
+      }
+    }
+  } catch {
+    // ignore
   }
-
-  return {
-    h: Math.round(h * 360),
-    s: Math.round(s * 100),
-    l: Math.round(l * 100),
-  };
-}
-
-function rgbToHex(r: number, g: number, b: number): string {
-  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-  return (
-    '#' +
-    [clamp(r), clamp(g), clamp(b)]
-      .map((x) => x.toString(16).padStart(2, '0'))
-      .join('')
-  );
+  return false;
 }
 
 export async function processBrowserFileList(
@@ -66,86 +56,66 @@ export async function processBrowserFileList(
   for (let i = 0; i < validFiles.length; i++) {
     const file = validFiles[i];
     const relPath = (file as any).webkitRelativePath || file.name;
-    const parts = relPath.split('/');
-    const folderName =
-      parts.length > 1 ? parts[parts.length - 2] : 'Imported Collection';
+    const parts = relPath.split(/[\\/]+/).filter(Boolean);
+    const folderName = parts.length > 1 ? parts[parts.length - 2] : 'Imported Collection';
+    const folderPath = parts.length > 1 ? parts.slice(0, -1).join('/') : folderName;
     if (i === 0 && parts.length > 1) {
       rootFolderName = parts[0];
     }
 
     const ext = (file.name.split('.').pop()?.toLowerCase() || 'jpg') as SupportedExtension;
+    const mediaType: MediaType = VIDEO_SET.has(ext) ? 'video' : 'image';
     const objectUrl = URL.createObjectURL(file);
 
-    let width = 1600;
-    let height = 1200;
-    let thumb256Url = objectUrl;
+    let width = mediaType === 'video' ? 1920 : 1600;
+    let height = mediaType === 'video' ? 1080 : 1200;
+    let thumb256Url: string | undefined = mediaType === 'video' ? undefined : objectUrl;
     let dominantHex = '#c89d66';
     let secondaryHex = '#384b6b';
     let dominantHsl = { h: 34, s: 48, l: 59 };
+    let needsThumb = mediaType === 'video';
 
-    try {
-      const bmp = await createImageBitmap(file);
-      width = bmp.width || 1600;
-      height = bmp.height || 1200;
-
-      const thumbW = Math.min(256, width);
-      const thumbH = Math.max(1, Math.round((thumbW / width) * height));
-      const canvas = document.createElement('canvas');
-      canvas.width = thumbW;
-      canvas.height = thumbH;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(bmp, 0, 0, thumbW, thumbH);
-        thumb256Url = canvas.toDataURL('image/jpeg', 0.82);
-
-        const imgData = ctx.getImageData(0, 0, thumbW, thumbH).data;
-        let rSum = 0,
-          gSum = 0,
-          bSum = 0,
-          cnt = 0;
-        let r2 = 0,
-          g2 = 0,
-          b2 = 0,
-          cnt2 = 0;
-        const step = Math.max(4, Math.floor(imgData.length / 256) * 4);
-        for (let p = 0; p + 3 < imgData.length; p += step) {
-          if (p % (step * 2) === 0) {
-            rSum += imgData[p];
-            gSum += imgData[p + 1];
-            bSum += imgData[p + 2];
-            cnt++;
-          } else {
-            r2 += imgData[p];
-            g2 += imgData[p + 1];
-            b2 += imgData[p + 2];
-            cnt2++;
-          }
+    if (mediaType === 'image') {
+      try {
+        const bmp = await createImageBitmap(file);
+        width = bmp.width || 1600;
+        height = bmp.height || 1200;
+        const thumbW = Math.min(256, width);
+        const thumbH = Math.max(1, Math.round((thumbW / width) * height));
+        const canvas = document.createElement('canvas');
+        canvas.width = thumbW;
+        canvas.height = thumbH;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(bmp, 0, 0, thumbW, thumbH);
+          thumb256Url = canvas.toDataURL('image/jpeg', 0.82);
+          const sampled = sampleCanvasColors(ctx, thumbW, thumbH);
+          dominantHex = sampled.dominantHex;
+          secondaryHex = sampled.secondaryHex;
+          dominantHsl = sampled.dominantHsl;
         }
-        if (cnt > 0) {
-          dominantHex = rgbToHex(rSum / cnt, gSum / cnt, bSum / cnt);
-          dominantHsl = rgbToHsl(rSum / cnt, gSum / cnt, bSum / cnt);
-        }
-        if (cnt2 > 0) {
-          secondaryHex = rgbToHex(r2 / cnt2, g2 / cnt2, b2 / cnt2);
-        }
+        bmp.close();
+      } catch {
+        needsThumb = true;
       }
-      bmp.close();
-    } catch {
-      // Fallback
     }
 
     let exifObj: any = {};
-    try {
-      exifObj =
-        (await exifr.parse(file, {
-          tiff: true,
-          exif: true,
-          gps: true,
-          xmp: true,
-        })) || {};
-    } catch {
-      // Ignore
+    if (mediaType === 'image') {
+      try {
+        exifObj =
+          (await exifr.parse(file, {
+            tiff: true,
+            exif: true,
+            gps: true,
+            xmp: true,
+          })) || {};
+      } catch {
+        // Ignore
+      }
     }
+
+    const isAnimatedGif = mediaType === 'image' ? await isAnimatedImageFile(file, ext) : false;
 
     let dateTaken = '';
     const rawDate = exifObj.DateTimeOriginal || exifObj.CreateDate;
@@ -173,7 +143,7 @@ export async function processBrowserFileList(
       fileName: file.name,
       filePath: relPath,
       folderName,
-      folderPath: folderName,
+      folderPath,
       extension: ext,
       fileSizeBytes: file.size,
       width,
@@ -214,10 +184,13 @@ export async function processBrowserFileList(
         gpsLng: typeof exifObj.longitude === 'number' ? exifObj.longitude : undefined,
       },
       thumb256Url,
-      thumb1024Url: objectUrl,
+      thumb1024Url: mediaType === 'video' ? undefined : objectUrl,
       fullUrl: objectUrl,
-      isAnimatedGif: ext === 'gif',
+      isAnimatedGif,
       isDemo: false,
+      mediaType,
+      hasAudio: mediaType === 'video' ? true : undefined,
+      needsThumb,
     });
 
     if (onProgress && (i % 4 === 0 || i === validFiles.length - 1)) {

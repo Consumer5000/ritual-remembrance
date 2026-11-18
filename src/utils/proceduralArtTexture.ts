@@ -22,12 +22,14 @@ function hashString(str: string): number {
 
 /**
  * Generates a fine-art photographic canvas composition for demo photos
- * or fallback previews at 256px (fast 3D LOD) or 1024px (close-up / inspector).
+ * or fallback previews. When `target` is passed, draws into that existing canvas
+ * (so a Three.js CanvasTexture can be updated in place without reallocating).
  */
 export function renderDemoPhotoCanvas(
   photo: PhotoItem,
-  maxDimension: 256 | 1024 = 256,
-  animPhase = 0
+  maxDimension = 256,
+  animPhase = 0,
+  target?: HTMLCanvasElement
 ): HTMLCanvasElement {
   const aspect = photo.aspectRatio || 1.5;
   const width =
@@ -35,14 +37,15 @@ export function renderDemoPhotoCanvas(
   const height =
     aspect >= 1 ? Math.max(64, Math.round(maxDimension / aspect)) : maxDimension;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  const canvas = target ?? document.createElement('canvas');
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
   const ctx = canvas.getContext('2d')!;
 
   const seed = hashString(photo.id + photo.title);
   const rand = seededRandom(seed);
   const { h, s, l } = photo.dominantHsl;
+  const isMoving = photo.mediaType === 'video' || Boolean(photo.isAnimatedGif);
 
   // Sky / Background gradient
   const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
@@ -53,8 +56,8 @@ export function renderDemoPhotoCanvas(
   ctx.fillRect(0, 0, width, height);
 
   // Atmospheric glow / celestial sun or moon
-  const sunX = width * (0.28 + rand() * 0.44) + Math.sin(animPhase) * (width * 0.04);
-  const sunY = height * (0.24 + rand() * 0.28);
+  const sunX = width * (0.28 + rand() * 0.44) + Math.sin(animPhase * 0.8) * (width * 0.055);
+  const sunY = height * (0.24 + rand() * 0.28) + Math.cos(animPhase * 0.5) * (height * 0.025);
   const sunRadius = Math.min(width, height) * (0.14 + rand() * 0.16);
 
   const glow = ctx.createRadialGradient(sunX, sunY, sunRadius * 0.1, sunX, sunY, sunRadius * 2.4);
@@ -74,11 +77,12 @@ export function renderDemoPhotoCanvas(
 
   if (folderLower.includes('observatory') || folderLower.includes('deep')) {
     // Deep Space Nebula & Starfield
-    for (let i = 0; i < (maxDimension === 1024 ? 180 : 60); i++) {
+    for (let i = 0; i < (maxDimension >= 512 ? 160 : 60); i++) {
       const sx = rand() * width;
       const sy = rand() * height;
       const sr = (rand() * 1.8 + 0.4) * (maxDimension / 256);
-      ctx.fillStyle = `hsla(${(h + i * 23) % 360}, 80%, 92%, ${0.35 + rand() * 0.65})`;
+      const twinkle = isMoving ? 0.5 + 0.5 * Math.sin(animPhase * 2.4 + i * 1.7) : 1;
+      ctx.fillStyle = `hsla(${(h + i * 23) % 360}, 80%, 92%, ${(0.35 + rand() * 0.65) * twinkle})`;
       ctx.beginPath();
       ctx.arc(sx, sy, sr, 0, Math.PI * 2);
       ctx.fill();
@@ -86,7 +90,7 @@ export function renderDemoPhotoCanvas(
     // Nebula ribbon
     ctx.save();
     ctx.translate(width * 0.5, height * 0.5);
-    ctx.rotate((rand() - 0.5) * 1.2);
+    ctx.rotate((rand() - 0.5) * 1.2 + (isMoving ? animPhase * 0.12 : 0));
     const nebGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, width * 0.48);
     nebGrad.addColorStop(0, `hsla(${(h + 60) % 360}, 90%, 75%, 0.55)`);
     nebGrad.addColorStop(0.5, `hsla(${(h + 180) % 360}, 80%, 45%, 0.25)`);
@@ -122,7 +126,6 @@ export function renderDemoPhotoCanvas(
 
     // Motif architectural silhouette
     if (folderLower.includes('kyoto')) {
-      // Minimalist Torii gate silhouette
       const gx = width * 0.5;
       const gy = height * 0.68;
       const gw = width * 0.28;
@@ -133,7 +136,6 @@ export function renderDemoPhotoCanvas(
       ctx.fillRect(gx - gw * 0.52, gy - gh * 1.02, gw * 1.04, gh * 0.11);
       ctx.fillRect(gx - gw * 0.42, gy - gh * 0.76, gw * 0.84, gh * 0.07);
     } else if (folderLower.includes('mojave') || folderLower.includes('studio')) {
-      // Brutalist monolith arch
       const mw = width * 0.24;
       const mh = height * 0.38;
       const mx = width * 0.5 - mw * 0.5;
@@ -150,12 +152,26 @@ export function renderDemoPhotoCanvas(
     }
   }
 
-  // Water reflection lines in lower 22%
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+  // Drifting motes / birds for animated reels
+  if (isMoving) {
+    ctx.fillStyle = `hsla(${(h + 45) % 360}, 90%, 92%, 0.72)`;
+    for (let m = 0; m < 14; m++) {
+      const mx = ((m * 0.173 + animPhase * (0.04 + (m % 3) * 0.015)) % 1 + 1) % 1;
+      const my = 0.14 + ((m * 0.29) % 0.55) + Math.sin(animPhase * 1.6 + m) * 0.025;
+      const mr = Math.max(1.2, (maxDimension / 256) * (1.2 + (m % 3) * 0.7));
+      ctx.beginPath();
+      ctx.arc(mx * width, my * height, mr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Water reflection lines in lower 22% (ripple gently when animated)
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.11)';
   for (let r = 0; r < 8; r++) {
     const ry = height * (0.79 + r * 0.024);
     const rw = width * (0.35 - r * 0.03);
-    ctx.fillRect(sunX - rw * 0.5, ry, rw, Math.max(1, height * 0.004));
+    const drift = isMoving ? Math.sin(animPhase * 2.2 + r * 0.9) * width * 0.025 : 0;
+    ctx.fillRect(sunX - rw * 0.5 + drift, ry, rw, Math.max(1, height * 0.004));
   }
 
   // Subtle archival border & gallery plate on 1024px version
@@ -172,17 +188,18 @@ export function renderDemoPhotoCanvas(
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
 
-  if (maxDimension === 1024) {
+  if (maxDimension >= 1024) {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
     ctx.font = `500 ${Math.round(height * 0.022)}px "JetBrains Mono", monospace`;
     const dateLabel = photo.dateTaken ? photo.dateTaken.slice(0, 10) : 'ARCHIVAL · UNDATED';
-    ctx.fillText(`${photo.title.toUpperCase()}  ·  ${dateLabel}`, width * 0.04, height * 0.95);
+    const prefix = photo.mediaType === 'video' ? '▶ REEL · ' : '';
+    ctx.fillText(`${prefix}${photo.title.toUpperCase()}  ·  ${dateLabel}`, width * 0.04, height * 0.95);
   }
 
   return canvas;
 }
 
-export function getDemoPhotoDataUrl(photo: PhotoItem, maxDimension: 256 | 1024 = 1024): string {
+export function getDemoPhotoDataUrl(photo: PhotoItem, maxDimension = 1024): string {
   const key = `${photo.id}_${maxDimension}`;
   const cached = dataUrlCache.get(key);
   if (cached) return cached;

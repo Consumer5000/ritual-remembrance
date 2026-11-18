@@ -1084,3 +1084,109 @@ body,
   font-weight: 600;
   z-index: 40;
 }
+
+.ext-badge.video {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(224, 152, 68, 0.22);
+  border-color: rgba(243, 190, 104, 0.55);
+  color: #f3be68;
+}
+
+.inspector-video-player {
+  max-width: 86vw;
+  max-height: 76vh;
+  background: #050608;
+  border-radius: 6px;
+}
+
+.hover-video-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(243, 190, 104, 0.2);
+  border: 1px solid rgba(243, 190, 104, 0.5);
+  color: #f3be68;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+}
+
+.drawer-thumb-wrap {
+  position: relative;
+  width: 68px;
+  height: 54px;
+  flex-shrink: 0;
+}
+
+.drawer-thumb-wrap img {
+  width: 68px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.drawer-video-badge {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(8, 10, 15, 0.85);
+  border: 1px solid rgba(243, 190, 104, 0.55);
+  color: #f3be68;
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+}
+
+.settings-section-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(212, 163, 89, 0.25);
+}
+
+.breadcrumb-sep {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  padding: 0 2px;
+}
+
+.doorway-fade-veil {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(circle at center, rgba(16, 18, 26, 0.88), #05060a);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease;
+  z-index: 25;
+}
+
+.doorway-fade-veil.visible {
+  opacity: 1;
+}
+
+.empty-filter-banner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 28px;
+  border-radius: 14px;
+  background: rgba(11, 13, 19, 0.92);
+  border: 1px solid rgba(212, 163, 89, 0.4);
+  color: var(--text-primary);
+  z-index: 22;
+}
+

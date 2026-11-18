@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('ritualAPI', {
     patch: any,
     options: { keepOriginalBackup?: boolean; writeXmpSidecar?: boolean }
   ) => ipcRenderer.invoke('ritual:updatePhoto', photoId, patch, options),
+  saveGeneratedThumb: (photoId: string, payload: any) =>
+    ipcRenderer.invoke('ritual:saveGeneratedThumb', photoId, payload),
   undo: () => ipcRenderer.invoke('ritual:undo'),
   showInExplorer: (filePath: string) =>
     ipcRenderer.invoke('ritual:showInExplorer', filePath),

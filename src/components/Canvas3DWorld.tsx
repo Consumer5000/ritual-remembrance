@@ -1,5 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   AppSettings,
   MazeSubMode,
@@ -8,8 +12,14 @@ import {
   WorldId,
   WorldPlacement,
 } from '../types/photo';
-import { BuiltWorldLayout, SignLabel3D } from '../worlds/worldLayouts';
+import {
+  BuiltWorldLayout,
+  DoorwayDescriptor,
+  SignLabel3D,
+  WallSegment3D,
+} from '../worlds/worldLayouts';
 import { sharedTextureStreamer } from '../utils/textureStreamer';
+import { LiveMediaManager } from '../utils/liveMediaManager';
 
 interface Canvas3DWorldProps {
   layout: BuiltWorldLayout;
@@ -33,6 +43,7 @@ interface Canvas3DWorldProps {
   onOpenOnThisDayModal: () => void;
   onPlayerTransformChange: (pos: [number, number, number], yaw: number, currentRoomTitle: string) => void;
   onAutoTourPhotoChange: (photo: PhotoItem | null) => void;
+  onEnterDoorway?: (targetNodeId: string, isBack?: boolean) => void;
 }
 
 interface PhotoMeshRecord {
@@ -45,7 +56,19 @@ interface PhotoMeshRecord {
   frameMat: THREE.MeshStandardMaterial;
   matMesh: THREE.Mesh;
   favBadge: THREE.Mesh;
+  playBadge?: THREE.Mesh;
+  progressFill?: THREE.Mesh;
+  progressWidth: number;
   currentLod: 'none' | 'low' | 'high';
+  liveActive: boolean;
+  lastThumbKey: string;
+}
+
+interface DoorwayRecord {
+  descriptor: DoorwayDescriptor;
+  group: THREE.Group;
+  portalMesh: THREE.Mesh;
+  swirlMat: THREE.ShaderMaterial;
 }
 
 function createSignTexture(sign: SignLabel3D): THREE.CanvasTexture {
@@ -63,7 +86,6 @@ function createSignTexture(sign: SignLabel3D): THREE.CanvasTexture {
   ctx.lineWidth = 4;
   ctx.stroke();
 
-  // Accent bar
   ctx.fillStyle = sign.accentHex || '#d4a359';
   ctx.fillRect(42, 48, 8, 160);
 
@@ -82,6 +104,105 @@ function createSignTexture(sign: SignLabel3D): THREE.CanvasTexture {
   return tex;
 }
 
+function createPlayBadgeTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = 'rgba(10, 12, 18, 0.78)';
+  ctx.beginPath();
+  ctx.arc(64, 64, 54, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(245, 198, 118, 0.9)';
+  ctx.lineWidth = 5;
+  ctx.stroke();
+  ctx.fillStyle = '#f5f2eb';
+  ctx.beginPath();
+  ctx.moveTo(50, 40);
+  ctx.lineTo(50, 88);
+  ctx.lineTo(90, 64);
+  ctx.closePath();
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createSoftGlowTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0, 'rgba(255,255,255,0.65)');
+  g.addColorStop(0.4, 'rgba(255,255,255,0.22)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createArchShapeGeometry(width: number, height: number): THREE.ShapeGeometry {
+  const r = width * 0.5;
+  const straightH = Math.max(0.4, height - r);
+  const shape = new THREE.Shape();
+  shape.moveTo(-r, 0);
+  shape.lineTo(-r, straightH);
+  shape.absarc(0, straightH, r, Math.PI, 0, true);
+  shape.lineTo(r, 0);
+  shape.closePath();
+  const geo = new THREE.ShapeGeometry(shape, 28);
+  // Normalize UVs to 0..1 across the arch bounding box so cover photos map cleanly
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    uv.setXY(i, (x + r) / Math.max(0.01, width), y / Math.max(0.01, height));
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+function resolveWallCollisions(pos: THREE.Vector3, walls: WallSegment3D[], playerRadius = 0.3): void {
+  for (let iter = 0; iter < 3; iter++) {
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      if (w.isRoof || (w.baseY && w.baseY > 1.5)) continue;
+      const ax = w.start[0];
+      const az = w.start[1];
+      const bx = w.end[0];
+      const bz = w.end[1];
+      const abx = bx - ax;
+      const abz = bz - az;
+      const abLenSq = abx * abx + abz * abz;
+      if (abLenSq < 0.001) continue;
+      const t = Math.max(
+        0,
+        Math.min(1, ((pos.x - ax) * abx + (pos.z - az) * abz) / abLenSq)
+      );
+      const cx = ax + abx * t;
+      const cz = az + abz * t;
+      const dx = pos.x - cx;
+      const dz = pos.z - cz;
+      const distSq = dx * dx + dz * dz;
+      const minDist = playerRadius + (w.thickness || 0.28) * 0.5;
+      if (distSq < minDist * minDist) {
+        const dist = Math.sqrt(distSq);
+        if (dist > 0.0001) {
+          const push = minDist - dist;
+          pos.x += (dx / dist) * push;
+          pos.z += (dz / dist) * push;
+        } else {
+          pos.x += minDist;
+        }
+      }
+    }
+  }
+}
+
 export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
   layout,
   photosById,
@@ -97,10 +218,10 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
   onOpenOnThisDayModal,
   onPlayerTransformChange,
   onAutoTourPhotoChange,
+  onEnterDoorway,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  // Refs for latest callbacks and reactive props inside requestAnimationFrame
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const photosByIdRef = useRef(photosById);
@@ -115,6 +236,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     onOpenOnThisDayModal,
     onPlayerTransformChange,
     onAutoTourPhotoChange,
+    onEnterDoorway,
   });
   callbacksRef.current = {
     onSelectPhoto,
@@ -123,28 +245,64 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     onOpenOnThisDayModal,
     onPlayerTransformChange,
     onAutoTourPhotoChange,
+    onEnterDoorway,
   };
 
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const lastSpawnKeyRef = useRef<string>('');
   const playerStateRef = useRef({
     position: new THREE.Vector3(...layout.spawnPosition),
     yaw: 0,
     pitch: 0,
-    targetPosition: null as THREE.Vector3 | null,
-    targetLookAt: null as THREE.Vector3 | null,
+    flyFlight: null as {
+      fromPos: THREE.Vector3;
+      toPos: THREE.Vector3;
+      fromYaw: number;
+      toYaw: number;
+      fromPitch: number;
+      toPitch: number;
+      arcHeight: number;
+      elapsed: number;
+      duration: number;
+    } | null,
   });
 
-  // Handle explicit teleport commands from Search / Minimap / Room Jumper / Scrubber
+  // Smooth fly-to arc when teleporting from Search / Minimap / Room Jumper / Scrubber
   useEffect(() => {
     if (!teleportTarget) return;
     const pState = playerStateRef.current;
-    pState.position.set(...teleportTarget.position);
+    const toPos = new THREE.Vector3(...teleportTarget.position);
     const dx = teleportTarget.lookAt[0] - teleportTarget.position[0];
     const dy = teleportTarget.lookAt[1] - teleportTarget.position[1];
     const dz = teleportTarget.lookAt[2] - teleportTarget.position[2];
-    pState.yaw = Math.atan2(-dx, -dz);
+    const toYaw = Math.atan2(-dx, -dz);
     const horizDist = Math.sqrt(dx * dx + dz * dz);
-    pState.pitch = Math.max(-1.2, Math.min(1.2, Math.atan2(dy, Math.max(0.01, horizDist))));
+    const toPitch = Math.max(-1.2, Math.min(1.2, Math.atan2(dy, Math.max(0.01, horizDist))));
+    const dist = pState.position.distanceTo(toPos);
+
+    if (dist < 1.2) {
+      pState.position.copy(toPos);
+      pState.yaw = toYaw;
+      pState.pitch = toPitch;
+      pState.flyFlight = null;
+      return;
+    }
+
+    // Shortest angular delta
+    let yawDiff = ((toYaw - pState.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+    if (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+
+    pState.flyFlight = {
+      fromPos: pState.position.clone(),
+      toPos,
+      fromYaw: pState.yaw,
+      toYaw: pState.yaw + yawDiff,
+      fromPitch: pState.pitch,
+      toPitch,
+      arcHeight: Math.min(14, dist * 0.16),
+      elapsed: 0,
+      duration: Math.max(0.5, Math.min(1.75, dist / 45)),
+    };
   }, [teleportTarget]);
 
   useEffect(() => {
@@ -158,13 +316,14 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     const isSpace = worldId === 'space';
     const isTown = worldId === 'timeline';
     const isMaze = worldId === 'maze';
+    const isDoorways = worldId === 'doorways';
 
     scene.background = new THREE.Color(
       isSpace ? '#04050a' : isTown ? '#0b0f17' : '#090b10'
     );
     scene.fog = new THREE.FogExp2(
       isSpace ? '#04050a' : isTown ? '#0b0f17' : '#090b10',
-      isSpace ? 0.0065 : isTown ? 0.011 : 0.014
+      isSpace ? 0.0065 : isTown ? 0.011 : isDoorways ? 0.011 : 0.014
     );
 
     const camera = new THREE.PerspectiveCamera(
@@ -173,15 +332,22 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       0.1,
       450
     );
+    const audioListener = new THREE.AudioListener();
+    camera.add(audioListener);
     cameraRef.current = camera;
 
-    // Initialize player position at world spawn
+    // Only reset player to spawn when switching worlds/modes/doorway halls — never on favorite/frame edits
+    const spawnKey = `${worldId}|${mazeSubMode}|${spaceClusterMode}|${layout.spawnKey || ''}`;
     const pState = playerStateRef.current;
-    pState.position.set(...layout.spawnPosition);
-    const sdx = layout.spawnLookAt[0] - layout.spawnPosition[0];
-    const sdz = layout.spawnLookAt[2] - layout.spawnPosition[2];
-    pState.yaw = Math.atan2(-sdx, -sdz);
-    pState.pitch = 0;
+    if (lastSpawnKeyRef.current !== spawnKey) {
+      lastSpawnKeyRef.current = spawnKey;
+      pState.position.set(...layout.spawnPosition);
+      const sdx = layout.spawnLookAt[0] - layout.spawnPosition[0];
+      const sdz = layout.spawnLookAt[2] - layout.spawnPosition[2];
+      pState.yaw = Math.atan2(-sdx, -sdz);
+      pState.pitch = 0;
+      pState.flyFlight = null;
+    }
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -194,6 +360,18 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     renderer.toneMappingExposure = 1.12;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
+
+    // Post-processing bloom composer (used when settings.cinematicBloom is on)
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.42,
+      0.5,
+      0.86
+    );
+    composer.addPass(bloomPass);
+    composer.addPass(new OutputPass());
 
     // Base ambient & hemisphere lighting
     const hemiLight = new THREE.HemisphereLight(
@@ -211,9 +389,12 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     const disposableMaterials: THREE.Material[] = [];
     const disposableTextures: THREE.Texture[] = [];
 
-    // 1. World Environment Geometry (Floor, Grass/Paths, Starfield, Chromatic Rings)
+    const playBadgeTex = createPlayBadgeTexture();
+    const softGlowTex = createSoftGlowTexture();
+    disposableTextures.push(playBadgeTex, softGlowTex);
+
+    // 1. World Environment Geometry (Floor, Paths, Lanterns, Starfield, Nebula Clouds)
     if (!isSpace) {
-      // Main architectural floor or town field
       const floorGeo = new THREE.PlaneGeometry(420, 420);
       disposableGeometries.push(floorGeo);
       const floorMat = new THREE.MeshStandardMaterial({
@@ -228,7 +409,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       scene.add(floorMesh);
 
       if (isTown) {
-        // Central stone promenade path in Timeline Town
         const pathGeo = new THREE.PlaneGeometry(9.5, 320);
         disposableGeometries.push(pathGeo);
         const pathMat = new THREE.MeshStandardMaterial({
@@ -242,7 +422,24 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         pathMesh.position.set(0, 0.02, -80);
         scene.add(pathMesh);
 
-        // House interior wood/stone floors
+        // Warm promenade lanterns along the central avenue
+        const postGeo = new THREE.CylinderGeometry(0.06, 0.08, 2.7, 10);
+        const orbGeo = new THREE.SphereGeometry(0.18, 12, 12);
+        const postMat = new THREE.MeshStandardMaterial({ color: '#1b1e26', metalness: 0.6, roughness: 0.4 });
+        const orbMat = new THREE.MeshBasicMaterial({ color: '#ffcf86' });
+        disposableGeometries.push(postGeo, orbGeo);
+        disposableMaterials.push(postMat, orbMat);
+        for (let lz = 0; lz >= -150; lz -= 16) {
+          for (const lx of [-4.4, 4.4]) {
+            const post = new THREE.Mesh(postGeo, postMat);
+            post.position.set(lx, 1.35, lz);
+            scene.add(post);
+            const orb = new THREE.Mesh(orbGeo, orbMat);
+            orb.position.set(lx, 2.8, lz);
+            scene.add(orb);
+          }
+        }
+
         for (const room of layout.rooms) {
           if (room.id.startsWith('year-house-')) {
             const rw = room.bounds.maxX - room.bounds.minX;
@@ -268,7 +465,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       }
     }
 
-    // Starfield for Space AND night sky above Timeline Town
+    // Starfield + Volumetric Nebula Clouds for Space (and night sky above Timeline Town)
     if (isSpace || isTown) {
       const starCount = isSpace ? 2600 : 1200;
       const starPositions = new Float32Array(starCount * 3);
@@ -279,7 +476,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         const r = 70 + Math.random() * 160;
         const theta = Math.random() * Math.PI * 2;
         const phi = isTown
-          ? Math.random() * (Math.PI * 0.46) // Upper hemisphere sky for Town
+          ? Math.random() * (Math.PI * 0.46)
           : Math.acos(2 * Math.random() - 1);
         starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
         starPositions[i * 3 + 1] = isTown
@@ -307,7 +504,37 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       disposableMaterials.push(starMat);
       scene.add(new THREE.Points(starGeo, starMat));
 
-      // If Space Color-Vibe mode is active, draw subtle 3D chromatic orbit rings
+      if (isSpace) {
+        // Soft additive nebula clouds tinted by the library's own colors
+        const samplePlacements = layout.placements;
+        const nebulaCount = Math.min(18, Math.max(6, samplePlacements.length));
+        for (let n = 0; n < nebulaCount; n++) {
+          const pl = samplePlacements[(n * 11) % Math.max(1, samplePlacements.length)];
+          const hex = pl?.accentColor || '#5e87eb';
+          const spMat = new THREE.SpriteMaterial({
+            map: softGlowTex,
+            color: hex,
+            transparent: true,
+            opacity: 0.16,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          });
+          disposableMaterials.push(spMat);
+          const sprite = new THREE.Sprite(spMat);
+          if (pl) {
+            sprite.position.set(
+              pl.position[0] * 1.15,
+              pl.position[1] + (n % 2 === 0 ? 4 : -4),
+              pl.position[2] * 1.15
+            );
+          } else {
+            sprite.position.set(Math.sin(n) * 35, (n - 8) * 3, Math.cos(n) * 35);
+          }
+          sprite.scale.setScalar(26 + (n % 5) * 7);
+          scene.add(sprite);
+        }
+      }
+
       if (isSpace && spaceClusterMode === 'color-vibe') {
         for (const radius of [20, 34, 48]) {
           const ringGeo = new THREE.RingGeometry(radius - 0.08, radius + 0.08, 96);
@@ -352,7 +579,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       wallMesh.rotation.y = -angle;
       scene.add(wallMesh);
 
-      // Glowing baseboard / ceiling cove accent strip tinted by room photo colors
       if (w.accentHex) {
         const trimGeo = new THREE.BoxGeometry(length, 0.06, w.thickness + 0.04);
         disposableGeometries.push(trimGeo);
@@ -367,8 +593,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       }
     }
 
-    // 3. Dynamic Room Accent Point Lights (Feature #3)
-    const roomLights: { light: THREE.PointLight; accentHex: string }[] = [];
+    // 3. Dynamic Room Accent Point Lights
     layout.rooms.slice(0, 18).forEach((room) => {
       const rx = (room.bounds.minX + room.bounds.maxX) * 0.5;
       const rz = (room.bounds.minZ + room.bounds.maxZ) * 0.5;
@@ -381,10 +606,9 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       );
       pLight.position.set(rx, ry, rz);
       scene.add(pLight);
-      roomLights.push({ light: pLight, accentHex: room.accentHex });
     });
 
-    // 4. 3D Architectural Signs (Year Houses, Month Plaques, Gallery Wings, Galaxy Labels)
+    // 4. 3D Architectural Signs
     const signMeshes: { mesh: THREE.Mesh; isSpaceSign: boolean }[] = [];
     for (const sign of layout.signs) {
       const tex = createSignTexture(sign);
@@ -404,7 +628,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       signMeshes.push({ mesh: sMesh, isSpaceSign: isSpace });
     }
 
-    // 5. "On This Day" Illuminated Spawn Portal (Feature #2)
+    // 5. "On This Day" Illuminated Spawn Portal
     const portalGroup = new THREE.Group();
     portalGroup.position.set(...layout.onThisDayPortal.position);
     const torusGeo = new THREE.TorusGeometry(2.1, 0.07, 20, 72);
@@ -430,17 +654,170 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     portalGroup.add(portalDisc);
     scene.add(portalGroup);
 
-    // 6. Build Photo Frame & Artwork Meshes for all Placements
-    const photoRecords: PhotoMeshRecord[] = [];
     const interactableMeshes: THREE.Object3D[] = [portalDisc];
 
+    // 5b. Doorway Portals (World 5: Folders as Doorways)
+    const doorwayRecords: DoorwayRecord[] = [];
+    if (layout.doorways && layout.doorways.length > 0) {
+      for (const dw of layout.doorways) {
+        const group = new THREE.Group();
+        group.position.set(...dw.position);
+        group.rotation.y = dw.rotationY;
+
+        const r = dw.width * 0.5;
+        const straightH = Math.max(0.4, dw.height - r);
+        const pillarGeo = new THREE.BoxGeometry(0.16, straightH, 0.22);
+        const archTorusGeo = new THREE.TorusGeometry(r, 0.085, 14, 40, Math.PI);
+        const archPortalGeo = createArchShapeGeometry(dw.width, dw.height);
+        const thresholdGeo = new THREE.PlaneGeometry(dw.width + 0.5, 1.1);
+        disposableGeometries.push(pillarGeo, archTorusGeo, archPortalGeo, thresholdGeo);
+
+        const trimMat = new THREE.MeshStandardMaterial({
+          color: '#221f1b',
+          roughness: 0.3,
+          metalness: 0.5,
+          emissive: new THREE.Color(dw.accentHex || '#d8b278'),
+          emissiveIntensity: 0.45,
+        });
+        disposableMaterials.push(trimMat);
+
+        const leftPillar = new THREE.Mesh(pillarGeo, trimMat);
+        leftPillar.position.set(-r, straightH * 0.5, 0);
+        const rightPillar = new THREE.Mesh(pillarGeo, trimMat);
+        rightPillar.position.set(r, straightH * 0.5, 0);
+        const archRing = new THREE.Mesh(archTorusGeo, trimMat);
+        archRing.position.set(0, straightH, 0);
+        group.add(leftPillar, rightPillar, archRing);
+
+        // Cover photo preview inside the portal arch
+        const portalMat = new THREE.MeshBasicMaterial({
+          color: dw.accentHex || '#3a4258',
+          side: THREE.DoubleSide,
+        });
+        disposableMaterials.push(portalMat);
+        const coverId = dw.previewPhotoIds[0];
+        if (coverId) {
+          const coverPhoto = photosByIdRef.current.get(coverId);
+          if (coverPhoto) {
+            const tex = sharedTextureStreamer.getOrLoadTexture(coverPhoto, 'low', (loaded) => {
+              portalMat.map = loaded;
+              portalMat.color.set('#ffffff');
+              portalMat.needsUpdate = true;
+            });
+            if (tex) {
+              portalMat.map = tex;
+              portalMat.color.set('#ffffff');
+            }
+          }
+        }
+
+        const portalMesh = new THREE.Mesh(archPortalGeo, portalMat);
+        portalMesh.position.z = 0.01;
+        portalMesh.userData = {
+          doorwayTargetId: dw.targetNodeId,
+          doorwayIsBack: dw.isBack,
+        };
+        group.add(portalMesh);
+        interactableMeshes.push(portalMesh);
+
+        // Shimmering portal veil shader over the arch
+        const swirlMat = new THREE.ShaderMaterial({
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          uniforms: {
+            uTime: { value: 0 },
+            uColor: { value: new THREE.Color(dw.accentHex || '#d8b278') },
+          },
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            varying vec2 vUv;
+            uniform float uTime;
+            uniform vec3 uColor;
+            void main() {
+              vec2 p = vUv - vec2(0.5, 0.48);
+              float d = length(p);
+              float ripple = sin(d * 20.0 - uTime * 2.6) * 0.5 + 0.5;
+              float rim = smoothstep(0.18, 0.52, d);
+              float alpha = (rim * 0.42 + ripple * 0.14);
+              gl_FragColor = vec4(uColor, alpha);
+            }
+          `,
+        });
+        disposableMaterials.push(swirlMat);
+        const swirlMesh = new THREE.Mesh(archPortalGeo, swirlMat);
+        swirlMesh.position.z = 0.03;
+        group.add(swirlMesh);
+
+        // Threshold floor glow
+        const threshMat = new THREE.MeshBasicMaterial({
+          color: dw.accentHex || '#d8b278',
+          transparent: true,
+          opacity: 0.22,
+          side: THREE.DoubleSide,
+        });
+        disposableMaterials.push(threshMat);
+        const thresh = new THREE.Mesh(thresholdGeo, threshMat);
+        thresh.rotation.x = -Math.PI / 2;
+        thresh.position.set(0, 0.025, 0.45);
+        group.add(thresh);
+
+        // Sign plaque above the arch
+        const signTex = createSignTexture({
+          id: dw.id,
+          text: dw.label,
+          subtext: dw.sublabel,
+          position: [0, 0, 0],
+          rotationY: 0,
+          scale: 0.72,
+          accentHex: dw.accentHex,
+        });
+        disposableTextures.push(signTex);
+        const signGeo = new THREE.PlaneGeometry(3.0, 0.75);
+        disposableGeometries.push(signGeo);
+        const signMat = new THREE.MeshBasicMaterial({
+          map: signTex,
+          transparent: true,
+          side: THREE.DoubleSide,
+        });
+        disposableMaterials.push(signMat);
+        const signMesh = new THREE.Mesh(signGeo, signMat);
+        signMesh.position.set(0, dw.height + 0.48, 0.05);
+        group.add(signMesh);
+
+        scene.add(group);
+        doorwayRecords.push({ descriptor: dw, group, portalMesh, swirlMat });
+      }
+    }
+
+    // 6. Build Photo Frame & Artwork Meshes for all Placements
+    const photoRecords: PhotoMeshRecord[] = [];
     const sharedUnitPlane = new THREE.PlaneGeometry(1, 1);
     const sharedUnitBox = new THREE.BoxGeometry(1, 1, 1);
     const favBadgeGeo = new THREE.CircleGeometry(0.09, 16);
-    disposableGeometries.push(sharedUnitPlane, sharedUnitBox, favBadgeGeo);
+    const playBadgeGeo = new THREE.PlaneGeometry(0.42, 0.42);
+    disposableGeometries.push(sharedUnitPlane, sharedUnitBox, favBadgeGeo, playBadgeGeo);
 
     const favBadgeMat = new THREE.MeshBasicMaterial({ color: '#f5b841' });
-    disposableMaterials.push(favBadgeMat);
+    const playBadgeMat = new THREE.MeshBasicMaterial({
+      map: playBadgeTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    const progTrackMat = new THREE.MeshBasicMaterial({
+      color: '#0b0d12',
+      transparent: true,
+      opacity: 0.7,
+    });
+    const progFillMat = new THREE.MeshBasicMaterial({ color: '#f3be68' });
+    disposableMaterials.push(favBadgeMat, playBadgeMat, progTrackMat, progFillMat);
 
     for (const placement of layout.placements) {
       const photo = photosByIdRef.current.get(placement.photoId);
@@ -453,7 +830,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       const [w, h] = placement.scale;
       const fStyle = settingsRef.current.frameStyle;
 
-      // Frame backing
       const framePad = fStyle === 'frameless' ? 0.02 : fStyle === 'classic-mat' ? 0.24 : 0.12;
       const frameColor =
         fStyle === 'halo'
@@ -466,7 +842,10 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         color: frameColor,
         roughness: fStyle === 'halo' ? 0.2 : 0.45,
         metalness: fStyle === 'obsidian' ? 0.55 : 0.2,
-        emissive: fStyle === 'halo' ? new THREE.Color(placement.accentColor || photo.dominantHex) : new THREE.Color('#000000'),
+        emissive:
+          fStyle === 'halo'
+            ? new THREE.Color(placement.accentColor || photo.dominantHex)
+            : new THREE.Color('#000000'),
         emissiveIntensity: fStyle === 'halo' ? 0.45 : 0,
       });
       disposableMaterials.push(frameMat);
@@ -476,7 +855,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       frameMesh.position.z = -0.026;
       group.add(frameMesh);
 
-      // Archival white mat board (visible when 'classic-mat' is active)
       const matMat = new THREE.MeshBasicMaterial({ color: '#f4f0e8' });
       disposableMaterials.push(matMat);
       const matMesh = new THREE.Mesh(sharedUnitPlane, matMat);
@@ -485,7 +863,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       matMesh.visible = fStyle === 'classic-mat';
       group.add(matMesh);
 
-      // Artwork surface (starts with dominant color proxy until LOD texture streams in)
       const artMat = new THREE.MeshBasicMaterial({
         color: photo.dominantHex || '#888888',
         side: THREE.DoubleSide,
@@ -499,11 +876,29 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       group.add(artMesh);
       interactableMeshes.push(artMesh);
 
-      // Golden favorite badge on top-right corner
       const favBadge = new THREE.Mesh(favBadgeGeo, favBadgeMat);
       favBadge.position.set(w * 0.5 - 0.12, h * 0.5 - 0.12, 0.012);
       favBadge.visible = Boolean(photo.favorite);
       group.add(favBadge);
+
+      let playBadge: THREE.Mesh | undefined;
+      let progressFill: THREE.Mesh | undefined;
+      if (photo.mediaType === 'video') {
+        playBadge = new THREE.Mesh(playBadgeGeo, playBadgeMat);
+        playBadge.position.set(0, 0, 0.016);
+        group.add(playBadge);
+
+        const track = new THREE.Mesh(sharedUnitPlane, progTrackMat);
+        track.scale.set(w, 0.032, 1);
+        track.position.set(0, -h * 0.5 + 0.018, 0.014);
+        group.add(track);
+
+        progressFill = new THREE.Mesh(sharedUnitPlane, progFillMat);
+        progressFill.scale.set(0.001, 0.034, 1);
+        progressFill.position.set(-w * 0.5, -h * 0.5 + 0.018, 0.016);
+        progressFill.visible = false;
+        group.add(progressFill);
+      }
 
       scene.add(group);
       photoRecords.push({
@@ -516,7 +911,12 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         frameMat,
         matMesh,
         favBadge,
+        playBadge,
+        progressFill,
+        progressWidth: w,
         currentLod: 'none',
+        liveActive: false,
+        lastThumbKey: `${photo.thumb256Url || ''}|${photo.thumb1024Url || ''}`,
       });
     }
 
@@ -534,7 +934,13 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     disposableGeometries.push(crumbGeo);
     disposableMaterials.push(crumbMat);
 
-    // 8. Input & Camera Controller (Keyboard WASD/Arrows + PointerLock OR Drag-Look + Click/Hover Raycast)
+    // 8. Live Media Manager (videos, animated GIFs/WebPs, and demo reels)
+    const liveManager = new LiveMediaManager();
+    const failedLiveIds = new Set<string>();
+    let lastSpatialAudio = settingsRef.current.spatialAudio;
+    let lastVolume = settingsRef.current.videoVolume;
+
+    // 9. Input & Camera Controller
     const keysPressed = new Set<string>();
     let isDraggingLook = false;
     let dragDistance = 0;
@@ -542,15 +948,15 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     const mouseNdc = new THREE.Vector2(0, 0);
     let isMouseInside = false;
     let hoveredRecord: PhotoMeshRecord | null = null;
+    let doorwayCooldownUntil = performance.now() + 900;
 
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'VIDEO') return;
 
       const code = e.code;
       keysPressed.add(code);
 
-      // Quick-action hotkeys on hovered photo while walking!
       if (hoveredRecord) {
         const hoveredPhoto = photosByIdRef.current.get(hoveredRecord.photoId);
         if (hoveredPhoto) {
@@ -581,6 +987,9 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       isDraggingLook = true;
       dragDistance = 0;
       pointerDownPos = { x: e.clientX, y: e.clientY };
+      if (audioListener.context.state === 'suspended') {
+        audioListener.context.resume().catch(() => undefined);
+      }
     };
 
     const onMouseMove = (e: MouseEvent) => {
@@ -598,8 +1007,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           Math.min(1.35, pState.pitch - e.movementY * sens)
         );
       } else if (isDraggingLook) {
-        const dx = e.clientX - pointerDownPos.x;
-        const dy = e.clientY - pointerDownPos.y;
         dragDistance += Math.abs(e.movementX) + Math.abs(e.movementY);
         pState.yaw -= e.movementX * sens * 1.15;
         pState.pitch = Math.max(
@@ -616,7 +1023,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       if (!isDraggingLook) return;
       isDraggingLook = false;
 
-      // If it was a clean click (not a camera drag), check if user clicked a photo or the On This Day Portal
       if (dragDistance < 7 && e.button === 0) {
         const rect = renderer.domElement.getBoundingClientRect();
         const clickNdc = new THREE.Vector2(
@@ -633,6 +1039,13 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           const hitObj = hits[0].object;
           if (hitObj.userData?.isOnThisDayPortal) {
             callbacksRef.current.onOpenOnThisDayModal();
+            return;
+          }
+          if (hitObj.userData?.doorwayTargetId) {
+            callbacksRef.current.onEnterDoorway?.(
+              hitObj.userData.doorwayTargetId,
+              hitObj.userData.doorwayIsBack
+            );
             return;
           }
           const photoId = hitObj.userData?.photoId;
@@ -653,6 +1066,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      composer.setSize(w, h);
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -662,13 +1076,28 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('resize', onResize);
 
-    // 9. Animation Loop (Movement, Auto-Tour Spline, Billboard Rotation, LOD Texture Streaming, Raycast Hover)
+    // 10. Animation Loop
     let animId = 0;
     let lastTime = performance.now();
     let frameCounter = 0;
     let tourIndex = 0;
+    let lastReportedTourIndex = -1;
     let tourTimer = 0;
     const tourLookTarget = new THREE.Vector3();
+    const frustum = new THREE.Frustum();
+    const projScreenMatrix = new THREE.Matrix4();
+
+    const releaseRecordLive = (rec: PhotoMeshRecord) => {
+      liveManager.release(rec.photoId);
+      if (rec.liveActive) {
+        rec.liveActive = false;
+        const cached = sharedTextureStreamer.peek(rec.photoId);
+        if (cached) {
+          rec.artMat.map = cached;
+          rec.artMat.needsUpdate = true;
+        }
+      }
+    };
 
     const animate = (now: number) => {
       animId = requestAnimationFrame(animate);
@@ -676,18 +1105,40 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       lastTime = now;
       frameCounter++;
 
-      // Animate On This Day portal ring
       portalRing.rotation.z = now * 0.0006;
       portalDisc.scale.setScalar(1 + Math.sin(now * 0.0025) * 0.03);
 
-      // Update camera FOV or frame styling if settings changed dynamically
+      for (const dw of doorwayRecords) {
+        dw.swirlMat.uniforms.uTime.value = now * 0.001;
+      }
+
       if (Math.abs(camera.fov - settingsRef.current.fov) > 0.5) {
         camera.fov = settingsRef.current.fov;
         camera.updateProjectionMatrix();
       }
 
-      // Guided Auto-Tour ("Screensaver Mode" — Feature #1)
-      if (autoTourRef.current && photoRecords.length > 0) {
+      // Smooth Fly-To Teleport Arc
+      if (pState.flyFlight) {
+        const fl = pState.flyFlight;
+        fl.elapsed += dt;
+        const rawT = Math.min(1, fl.elapsed / fl.duration);
+        const ease = rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+        pState.position.lerpVectors(fl.fromPos, fl.toPos, ease);
+        pState.position.y += Math.sin(rawT * Math.PI) * fl.arcHeight;
+        pState.yaw = fl.fromYaw + (fl.toYaw - fl.fromYaw) * ease;
+        pState.pitch = fl.fromPitch + (fl.toPitch - fl.fromPitch) * ease;
+        camera.position.copy(pState.position);
+        const lookTarget = new THREE.Vector3(
+          pState.position.x - Math.sin(pState.yaw) * Math.cos(pState.pitch),
+          pState.position.y + Math.sin(pState.pitch),
+          pState.position.z - Math.cos(pState.yaw) * Math.cos(pState.pitch)
+        );
+        camera.lookAt(lookTarget);
+        if (rawT >= 1) {
+          pState.flyFlight = null;
+        }
+      } else if (autoTourRef.current && photoRecords.length > 0) {
+        // Guided Auto-Tour
         tourTimer += dt;
         const interval = Math.max(3, settingsRef.current.autoTourIntervalSec || 6);
         if (tourTimer >= interval) {
@@ -695,8 +1146,11 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           tourIndex = (tourIndex + 1) % photoRecords.length;
         }
         const targetRec = photoRecords[tourIndex % photoRecords.length];
-        const targetPhoto = photosByIdRef.current.get(targetRec.photoId) || null;
-        callbacksRef.current.onAutoTourPhotoChange(targetPhoto);
+        if (lastReportedTourIndex !== tourIndex) {
+          lastReportedTourIndex = tourIndex;
+          const targetPhoto = photosByIdRef.current.get(targetRec.photoId) || null;
+          callbacksRef.current.onAutoTourPhotoChange(targetPhoto);
+        }
 
         const artPos = targetRec.group.position;
         let vantage: THREE.Vector3;
@@ -714,12 +1168,18 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         tourLookTarget.lerp(artPos, Math.min(1, dt * 3.4));
         camera.position.copy(pState.position);
         camera.lookAt(tourLookTarget);
+        // Sync yaw/pitch so leaving Auto-Tour doesn't snap the camera
+        const ldx = tourLookTarget.x - pState.position.x;
+        const ldy = tourLookTarget.y - pState.position.y;
+        const ldz = tourLookTarget.z - pState.position.z;
+        pState.yaw = Math.atan2(-ldx, -ldz);
+        pState.pitch = Math.atan2(ldy, Math.max(0.01, Math.hypot(ldx, ldz)));
       } else {
-        if (frameCounter % 15 === 0) {
+        if (lastReportedTourIndex !== -1) {
+          lastReportedTourIndex = -1;
           callbacksRef.current.onAutoTourPhotoChange(null);
         }
 
-        // Standard First-Person / 6-DOF Flight Movement
         const baseSpeed = (settingsRef.current.moveSpeed || 7.5) * (isSpace ? 1.65 : 1);
         const sprintMult =
           keysPressed.has('ShiftLeft') || keysPressed.has('ShiftRight') ? 2.15 : 1;
@@ -736,17 +1196,22 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           -Math.sin(pState.yaw)
         ).normalize();
 
+        let moved = false;
         if (keysPressed.has('KeyW') || keysPressed.has('ArrowUp')) {
           pState.position.addScaledVector(forward, moveStep);
+          moved = true;
         }
         if (keysPressed.has('KeyS') || keysPressed.has('ArrowDown')) {
           pState.position.addScaledVector(forward, -moveStep);
+          moved = true;
         }
         if (keysPressed.has('KeyD') || keysPressed.has('ArrowRight')) {
           pState.position.addScaledVector(right, moveStep);
+          moved = true;
         }
         if (keysPressed.has('KeyA') || keysPressed.has('ArrowLeft')) {
           pState.position.addScaledVector(right, -moveStep);
+          moved = true;
         }
 
         if (isSpace) {
@@ -762,6 +1227,30 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           }
         } else {
           pState.position.y = 1.7;
+          if (moved && settingsRef.current.collideWithWalls) {
+            resolveWallCollisions(pState.position, layout.walls, 0.3);
+          }
+        }
+
+        // Walk-through doorway trigger (check before wall push so threshold is reachable)
+        if (isDoorways && doorwayRecords.length > 0 && now > doorwayCooldownUntil) {
+          for (const dw of doorwayRecords) {
+            const dPos = dw.descriptor.position;
+            const dx = pState.position.x - dPos[0];
+            const dz = pState.position.z - dPos[2];
+            const nx = Math.sin(dw.descriptor.rotationY);
+            const nz = Math.cos(dw.descriptor.rotationY);
+            const normalDist = Math.abs(dx * nx + dz * nz);
+            const lateralDist = Math.abs(dx * nz - dz * nx);
+            if (normalDist < 0.88 && lateralDist < dw.descriptor.width * 0.44) {
+              doorwayCooldownUntil = now + 2500;
+              callbacksRef.current.onEnterDoorway?.(
+                dw.descriptor.targetNodeId,
+                dw.descriptor.isBack
+              );
+              break;
+            }
+          }
         }
 
         camera.position.copy(pState.position);
@@ -788,7 +1277,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         }
       }
 
-      // Update Billboard orientations & Progressive LOD Texture Streaming
+      // Update Billboard orientations, Hover scale, and Progressive LOD Texture Streaming
       for (let i = 0; i < photoRecords.length; i++) {
         const rec = photoRecords[i];
         const photo = photosByIdRef.current.get(rec.photoId);
@@ -796,7 +1285,14 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
         rec.favBadge.visible = Boolean(photo.favorite);
 
-        // Rotate billboard photos so they always face the player!
+        // If a newly generated video/GIF poster arrived, reset LOD so the fresh poster streams in
+        const thumbKey = `${photo.thumb256Url || ''}|${photo.thumb1024Url || ''}`;
+        if (thumbKey !== rec.lastThumbKey) {
+          rec.lastThumbKey = thumbKey;
+          rec.currentLod = 'none';
+          rec.artMat.color.set(photo.dominantHex || '#888888');
+        }
+
         const shouldBillboard =
           settingsRef.current.billboardMode === 'always-billboard'
             ? true
@@ -810,8 +1306,32 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           rec.group.rotation.set(...rec.placement.rotation);
         }
 
-        // Stagger LOD distance checks across frames for zero frame-time spikes
-        if ((i + frameCounter) % 10 === 0) {
+        // Subtle hover scale lift
+        const targetScale = hoveredRecord === rec ? 1.05 : 1.0;
+        const curScale = rec.group.scale.x;
+        if (Math.abs(curScale - targetScale) > 0.002) {
+          const next = curScale + (targetScale - curScale) * Math.min(1, dt * 12);
+          rec.group.scale.setScalar(next);
+        }
+
+        // Update live video progress bar & play badge visibility
+        if (rec.playBadge) {
+          rec.playBadge.visible = !rec.liveActive;
+        }
+        if (rec.progressFill) {
+          const prog = rec.liveActive ? liveManager.progress(rec.photoId) : null;
+          if (prog !== null && prog > 0) {
+            rec.progressFill.visible = true;
+            const fw = Math.max(0.01, rec.progressWidth * prog);
+            rec.progressFill.scale.x = fw;
+            rec.progressFill.position.x = -rec.progressWidth * 0.5 + fw * 0.5;
+          } else {
+            rec.progressFill.visible = false;
+          }
+        }
+
+        // Stagger LOD distance checks across frames
+        if (!rec.liveActive && (i + frameCounter) % 10 === 0) {
           const distSq = rec.group.position.distanceToSquared(camera.position);
           const desiredLod: 'high' | 'low' | 'none' =
             distSq < 260 ? 'high' : distSq < 4200 ? 'low' : 'none';
@@ -821,9 +1341,11 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
               photo,
               desiredLod,
               (loadedTex) => {
-                rec.artMat.map = loadedTex;
-                rec.artMat.color.set('#ffffff');
-                rec.artMat.needsUpdate = true;
+                if (!rec.liveActive) {
+                  rec.artMat.map = loadedTex;
+                  rec.artMat.color.set('#ffffff');
+                  rec.artMat.needsUpdate = true;
+                }
                 rec.currentLod = desiredLod;
               }
             );
@@ -837,6 +1359,92 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         }
       }
 
+      // Live Video & Animated GIF scheduling (every 12th frame)
+      if (settingsRef.current.spatialAudio !== lastSpatialAudio) {
+        lastSpatialAudio = settingsRef.current.spatialAudio;
+        for (const rec of photoRecords) {
+          if (rec.liveActive) releaseRecordLive(rec);
+        }
+      }
+      if (Math.abs(settingsRef.current.videoVolume - lastVolume) > 0.01) {
+        lastVolume = settingsRef.current.videoVolume;
+        liveManager.setVolume(lastVolume);
+      }
+
+      if (frameCounter % 12 === 0) {
+        camera.updateMatrixWorld();
+        projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        frustum.setFromProjectionMatrix(projScreenMatrix);
+
+        const videoCandidates: { rec: PhotoMeshRecord; photo: PhotoItem; distSq: number }[] = [];
+        const gifCandidates: { rec: PhotoMeshRecord; photo: PhotoItem; distSq: number }[] = [];
+        const focusId = autoTourRef.current
+          ? photoRecords[tourIndex % Math.max(1, photoRecords.length)]?.photoId
+          : hoveredRecord?.photoId;
+
+        for (let i = 0; i < photoRecords.length; i++) {
+          const rec = photoRecords[i];
+          const photo = photosByIdRef.current.get(rec.photoId);
+          if (!photo || failedLiveIds.has(photo.id)) continue;
+
+          const isVideo = photo.mediaType === 'video' && !photo.unplayable;
+          const isAnimGif = Boolean(photo.isAnimatedGif) && photo.mediaType === 'image';
+          if (!isVideo && !isAnimGif) continue;
+
+          const distSq = rec.group.position.distanceToSquared(camera.position);
+          const maxDistSq = isVideo ? 28 * 28 : 32 * 32;
+          if (distSq > maxDistSq) continue;
+          if (!frustum.containsPoint(rec.group.position) && rec.photoId !== focusId) continue;
+
+          if (isVideo) {
+            if (settingsRef.current.autoplayVideos || rec.photoId === focusId) {
+              videoCandidates.push({ rec, photo, distSq });
+            }
+          } else if (isAnimGif && settingsRef.current.animateGifs) {
+            gifCandidates.push({ rec, photo, distSq });
+          }
+        }
+
+        videoCandidates.sort((a, b) => a.distSq - b.distSq);
+        gifCandidates.sort((a, b) => a.distSq - b.distSq);
+
+        const maxVids = Math.max(1, settingsRef.current.maxLiveVideos || 6);
+        const desiredIds = new Set<string>();
+        for (const c of videoCandidates.slice(0, maxVids)) desiredIds.add(c.photo.id);
+        for (const c of gifCandidates.slice(0, 10)) desiredIds.add(c.photo.id);
+
+        // Release frames that left view or exceeded budget
+        for (const rec of photoRecords) {
+          if (liveManager.has(rec.photoId) && !desiredIds.has(rec.photoId)) {
+            releaseRecordLive(rec);
+          }
+        }
+
+        // Acquire and bind ready textures for active candidates
+        for (const c of [...videoCandidates.slice(0, maxVids), ...gifCandidates.slice(0, 10)]) {
+          const entry = liveManager.acquire(c.photo, {
+            spatialAudio: settingsRef.current.spatialAudio,
+            listener: audioListener,
+            volume: settingsRef.current.videoVolume,
+            parentObject: c.rec.group,
+          });
+          if (!entry) continue;
+          if (entry.failed) {
+            failedLiveIds.add(c.photo.id);
+            releaseRecordLive(c.rec);
+            continue;
+          }
+          if (entry.ready && entry.texture && c.rec.artMat.map !== entry.texture) {
+            c.rec.artMat.map = entry.texture;
+            c.rec.artMat.color.set('#ffffff');
+            c.rec.artMat.needsUpdate = true;
+            c.rec.liveActive = true;
+          }
+        }
+      }
+
+      liveManager.tick(now);
+
       // Space signs softly face player
       for (const sEntry of signMeshes) {
         if (sEntry.isSpaceSign) {
@@ -845,7 +1453,10 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       }
 
       // Raycast Hover Detection (every 4th frame)
-      if (frameCounter % 4 === 0 && (isMouseInside || document.pointerLockElement === renderer.domElement)) {
+      if (
+        frameCounter % 4 === 0 &&
+        (isMouseInside || document.pointerLockElement === renderer.domElement)
+      ) {
         const aimCoords =
           document.pointerLockElement === renderer.domElement
             ? new THREE.Vector2(0, 0)
@@ -857,8 +1468,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         if (hits.length > 0 && hits[0].distance < 38) {
           const hitPhotoId = hits[0].object.userData?.photoId;
           if (hitPhotoId) {
-            nextHovered =
-              photoRecords.find((r) => r.photoId === hitPhotoId) || null;
+            nextHovered = photoRecords.find((r) => r.photoId === hitPhotoId) || null;
           }
         }
 
@@ -888,6 +1498,8 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
             ? mazeSubMode === 'hallway'
               ? 'Chronological Hallway'
               : 'The Memory Labyrinth'
+            : worldId === 'doorways'
+            ? layout.rooms[0]?.title || 'Doorway Halls'
             : 'Grand Sanctuary Promenade';
 
         for (const rm of layout.rooms) {
@@ -909,7 +1521,11 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         );
       }
 
-      renderer.render(scene, camera);
+      if (settingsRef.current.cinematicBloom) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
     };
 
     animId = requestAnimationFrame(animate);
@@ -923,19 +1539,29 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('resize', onResize);
 
+      liveManager.releaseAll();
+      composer.dispose();
       disposableGeometries.forEach((g) => g.dispose());
       disposableMaterials.forEach((m) => m.dispose());
       disposableTextures.forEach((t) => t.dispose());
       renderer.dispose();
+      renderer.forceContextLoss();
     };
-  }, [layout, worldId, spaceClusterMode, mazeSubMode]);
+  }, [
+    layout,
+    worldId,
+    spaceClusterMode,
+    mazeSubMode,
+    settings.frameStyle,
+    settings.dynamicRoomLighting,
+  ]);
 
   return (
     <div
       ref={containerRef}
       id="ritual-3d-viewport"
       className="ritual-viewport-canvas"
-      title="Drag mouse to look around · WASD / Arrow Keys to move · Click any photograph to inspect & edit"
+      title="Drag mouse to look around · WASD / Arrow Keys to move · Click any photograph, video or doorway to inspect or enter"
     />
   );
 };

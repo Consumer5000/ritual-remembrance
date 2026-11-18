@@ -13,6 +13,7 @@ interface CachedTextureEntry {
 /**
  * GPU-friendly LOD Texture Streamer with strict LRU memory caps.
  * Streams 256px thumbnails at mid-range and 1024px high-res textures when nearby.
+ * Never passes a raw video `fullUrl` to `THREE.TextureLoader`.
  */
 export class TextureStreamer {
   private loader = new THREE.TextureLoader();
@@ -20,6 +21,14 @@ export class TextureStreamer {
   private loadingKeys = new Set<string>();
   private maxHighRes = 160;
   private maxLowRes = 480;
+
+  public peek(photoId: string): THREE.Texture | null {
+    return (
+      this.cache.get(`${photoId}_high`)?.texture ??
+      this.cache.get(`${photoId}_low`)?.texture ??
+      null
+    );
+  }
 
   public getOrLoadTexture(
     photo: PhotoItem,
@@ -33,7 +42,6 @@ export class TextureStreamer {
       return existing.texture;
     }
 
-    // If requesting high LOD and low LOD is already cached, return low LOD immediately while streaming high LOD
     const fallbackLow = lod === 'high' ? this.cache.get(`${photo.id}_low`)?.texture ?? null : null;
 
     if (this.loadingKeys.has(key)) {
@@ -51,10 +59,11 @@ export class TextureStreamer {
       return tex;
     }
 
+    const imageFull = photo.mediaType === 'video' ? undefined : photo.fullUrl;
     const url =
       lod === 'high'
-        ? photo.thumb1024Url || photo.fullUrl || photo.thumb256Url
-        : photo.thumb256Url || photo.thumb1024Url || photo.fullUrl;
+        ? photo.thumb1024Url || imageFull || photo.thumb256Url
+        : photo.thumb256Url || photo.thumb1024Url || imageFull;
 
     if (!url) return fallbackLow;
 
@@ -106,6 +115,7 @@ export class TextureStreamer {
   public invalidatePhoto(photoId: string): void {
     for (const suffix of ['low', 'high']) {
       const k = `${photoId}_${suffix}`;
+      this.loadingKeys.delete(k);
       const entry = this.cache.get(k);
       if (entry) {
         entry.texture.dispose();
@@ -119,6 +129,7 @@ export class TextureStreamer {
       entry.texture.dispose();
     }
     this.cache.clear();
+    this.loadingKeys.clear();
   }
 }
 

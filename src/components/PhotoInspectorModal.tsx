@@ -6,11 +6,13 @@ import {
   ChevronRight,
   Compass,
   ExternalLink,
+  Film,
   FolderOpen,
   Heart,
+  Image as ImageIcon,
   Lock,
   Maximize2,
-  RotateCcw,
+  Repeat,
   Save,
   Star,
   Tag,
@@ -39,6 +41,7 @@ interface PhotoInspectorModalProps {
   onTeleportToPhoto: (photoId: string) => void;
   onShowInExplorer: (filePath: string) => void;
   onOpenExternalApp: (filePath: string) => void;
+  onCaptureVideoPoster?: (photoId: string, videoEl: HTMLVideoElement) => void;
 }
 
 const COLOR_LABELS: { id: ColorLabel; name: string; hex: string }[] = [
@@ -49,6 +52,14 @@ const COLOR_LABELS: { id: ColorLabel; name: string; hex: string }[] = [
   { id: 'azure', name: 'Azure', hex: '#4ca8e0' },
   { id: 'violet', name: 'Violet', hex: '#9b6be8' },
 ];
+
+function formatDuration(sec?: number): string {
+  if (!sec || !Number.isFinite(sec)) return '';
+  const total = Math.round(sec);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 
 export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
   photo,
@@ -61,11 +72,15 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
   onTeleportToPhoto,
   onShowInExplorer,
   onOpenExternalApp,
+  onCaptureVideoPoster,
 }) => {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
   const [panStart, setPanStart] = useState({ x: 0, y: 0 });
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [loopVideo, setLoopVideo] = useState(true);
+  const [posterStatus, setPosterStatus] = useState(false);
 
   // Editable form state
   const [fileName, setFileName] = useState(photo.fileName);
@@ -83,10 +98,13 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
 
   const animCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
+    setPlaybackRate(1);
+    setPosterStatus(false);
     setFileName(photo.fileName);
     setTitle(photo.title);
     setDescription(photo.description);
@@ -99,31 +117,34 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
     setErrorMsg('');
   }, [photo]);
 
-  // Animated GIF playback in inspector for demo GIF items
   useEffect(() => {
-    if (!photo.isDemo || !photo.isAnimatedGif || !animCanvasRef.current) return;
+    if (videoRef.current) {
+      videoRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate]);
+
+  // Animated playback in inspector for demo GIFs or demo motion reels
+  const isDemoAnimated = Boolean(photo.isDemo && (photo.isAnimatedGif || photo.mediaType === 'video'));
+  useEffect(() => {
+    if (!isDemoAnimated || !animCanvasRef.current) return;
     let frame = 0;
     let raf = 0;
     const renderLoop = () => {
-      frame += 0.04;
-      const srcCanvas = renderDemoPhotoCanvas(photo, 1024, frame);
+      frame += 0.04 * playbackRate;
       const target = animCanvasRef.current;
       if (target) {
-        target.width = srcCanvas.width;
-        target.height = srcCanvas.height;
-        const ctx = target.getContext('2d');
-        ctx?.drawImage(srcCanvas, 0, 0);
+        renderDemoPhotoCanvas(photo, 1024, frame, target);
       }
       raf = requestAnimationFrame(renderLoop);
     };
     raf = requestAnimationFrame(renderLoop);
     return () => cancelAnimationFrame(raf);
-  }, [photo]);
+  }, [photo, isDemoAnimated, playbackRate]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'VIDEO') return;
       if (e.key === 'Escape') onClose();
       if (e.key === 'ArrowLeft') onPrev();
       if (e.key === 'ArrowRight') onNext();
@@ -172,26 +193,29 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
     setNewTagInput('');
   };
 
+  const isRealVideo = photo.mediaType === 'video' && !photo.isDemo && Boolean(photo.fullUrl);
   const imageSrc =
     photo.fullUrl ||
     photo.thumb1024Url ||
     (photo.isDemo ? getDemoPhotoDataUrl(photo, 1024) : '');
 
   const fileSizeMb = (photo.fileSizeBytes / (1024 * 1024)).toFixed(2);
+  const durStr = formatDuration(photo.durationSec);
 
   return (
     <div className="inspector-backdrop" role="dialog" aria-modal="true">
       <div className="inspector-container">
-        {/* Left: High-Resolution Interactive Image Stage */}
+        {/* Left: High-Resolution Interactive Image / Video Stage */}
         <div
           className="inspector-stage"
           onWheel={(e) => {
+            if (isRealVideo) return;
             e.preventDefault();
             const delta = e.deltaY < 0 ? 0.25 : -0.25;
             setZoom((z) => Math.max(1, Math.min(5, Number((z + delta).toFixed(2)))));
           }}
           onMouseDown={(e) => {
-            if (zoom <= 1) return;
+            if (zoom <= 1 || isRealVideo) return;
             setIsPanning(true);
             setPanStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
           }}
@@ -203,34 +227,85 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
           onMouseLeave={() => setIsPanning(false)}
         >
           <div className="inspector-stage-toolbar">
-            <button
-              type="button"
-              className="stage-pill-btn"
-              onClick={() => setZoom((z) => Math.max(1, z - 0.5))}
-              title="Zoom Out"
-            >
-              <ZoomOut size={15} />
-            </button>
-            <span className="stage-zoom-readout">{Math.round(zoom * 100)}%</span>
-            <button
-              type="button"
-              className="stage-pill-btn"
-              onClick={() => setZoom((z) => Math.min(5, z + 0.5))}
-              title="Zoom In"
-            >
-              <ZoomIn size={15} />
-            </button>
-            <button
-              type="button"
-              className="stage-pill-btn"
-              onClick={() => {
-                setZoom(1);
-                setPan({ x: 0, y: 0 });
-              }}
-              title="Reset View"
-            >
-              <Maximize2 size={15} />
-            </button>
+            {!isRealVideo && (
+              <>
+                <button
+                  type="button"
+                  className="stage-pill-btn"
+                  onClick={() => setZoom((z) => Math.max(1, z - 0.5))}
+                  title="Zoom Out"
+                >
+                  <ZoomOut size={15} />
+                </button>
+                <span className="stage-zoom-readout">{Math.round(zoom * 100)}%</span>
+                <button
+                  type="button"
+                  className="stage-pill-btn"
+                  onClick={() => setZoom((z) => Math.min(5, z + 0.5))}
+                  title="Zoom In"
+                >
+                  <ZoomIn size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="stage-pill-btn"
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
+                  title="Reset View"
+                >
+                  <Maximize2 size={15} />
+                </button>
+              </>
+            )}
+
+            {photo.mediaType === 'video' && (
+              <>
+                {[0.5, 1, 1.5, 2].map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    className={`stage-pill-btn ${playbackRate === r ? 'accent' : ''}`}
+                    onClick={() => setPlaybackRate(r)}
+                    title={`Playback speed ${r}x`}
+                  >
+                    <span>{r}×</span>
+                  </button>
+                ))}
+                {isRealVideo && (
+                  <>
+                    <button
+                      type="button"
+                      className={`stage-pill-btn ${loopVideo ? 'accent' : ''}`}
+                      onClick={() => setLoopVideo((v) => !v)}
+                      title="Toggle Loop"
+                    >
+                      <Repeat size={14} />
+                      <span>Loop</span>
+                    </button>
+                    {onCaptureVideoPoster && (
+                      <button
+                        type="button"
+                        className="stage-pill-btn"
+                        onClick={() => {
+                          if (videoRef.current) {
+                            onCaptureVideoPoster(photo.id, videoRef.current);
+                            setPosterStatus(true);
+                            setTimeout(() => setPosterStatus(false), 2000);
+                          }
+                        }}
+                        title="Use the currently displayed video frame as its 3D wall poster"
+                      >
+                        <ImageIcon size={14} />
+                        <span>{posterStatus ? '3D Poster Updated' : 'Set Frame as 3D Poster'}</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+
             <button
               type="button"
               className="stage-pill-btn accent"
@@ -248,7 +323,7 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
             type="button"
             className="stage-nav-arrow left"
             onClick={onPrev}
-            title="Previous Photograph (Left Arrow)"
+            title="Previous Item (Left Arrow)"
           >
             <ChevronLeft size={24} />
           </button>
@@ -260,7 +335,19 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
               cursor: zoom > 1 ? (isPanning ? 'grabbing' : 'grab') : 'default',
             }}
           >
-            {photo.isDemo && photo.isAnimatedGif ? (
+            {isRealVideo ? (
+              <video
+                ref={videoRef}
+                src={photo.fullUrl}
+                poster={photo.thumb1024Url || photo.thumb256Url}
+                className="inspector-artwork-img inspector-video-player"
+                crossOrigin="anonymous"
+                controls
+                autoPlay
+                loop={loopVideo}
+                playsInline
+              />
+            ) : isDemoAnimated ? (
               <canvas ref={animCanvasRef} className="inspector-artwork-img" />
             ) : (
               <img
@@ -276,13 +363,18 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
             type="button"
             className="stage-nav-arrow right"
             onClick={onNext}
-            title="Next Photograph (Right Arrow)"
+            title="Next Item (Right Arrow)"
           >
             <ChevronRight size={24} />
           </button>
 
           <div className="inspector-stage-footer">
             <span className="ext-badge">{photo.extension.toUpperCase()}</span>
+            {photo.mediaType === 'video' && (
+              <span className="ext-badge video">
+                <Film size={11} /> VIDEO {durStr && `· ${durStr}`}
+              </span>
+            )}
             {photo.isAnimatedGif && <span className="ext-badge gif">ANIMATED GIF</span>}
             <span>
               {photo.width} × {photo.height} px ({fileSizeMb} MB)
@@ -296,7 +388,11 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
         <aside className="inspector-sidebar">
           <div className="inspector-sidebar-header">
             <div>
-              <span className="eyebrow-label">ARCHIVE INSPECTOR & XMP WRITER</span>
+              <span className="eyebrow-label">
+                {photo.mediaType === 'video'
+                  ? 'VIDEO INSPECTOR & XMP SIDECAR WRITER'
+                  : 'ARCHIVE INSPECTOR & XMP WRITER'}
+              </span>
               <h2 className="inspector-title">{photo.title}</h2>
             </div>
             <button
@@ -311,7 +407,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
           </div>
 
           <form className="inspector-form" onSubmit={handleSave}>
-            {/* Quick Favorite & 1-5 Star Rating Row */}
             <div className="inspector-rating-bar">
               <button
                 type="button"
@@ -336,7 +431,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
               </div>
             </div>
 
-            {/* File Rename on Disk */}
             <div className="form-group">
               <label htmlFor="photo-filename-input">
                 File Name on Disk {isDesktopApp ? '(Renames file)' : '(Rename)'}
@@ -350,7 +444,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
               />
             </div>
 
-            {/* Artwork Title & Description (XMP dc:title / dc:description) */}
             <div className="form-group">
               <label htmlFor="photo-title-input">Title (XMP dc:title)</label>
               <input
@@ -373,7 +466,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
               />
             </div>
 
-            {/* Date Taken (moves photo across Year Houses / Month Rooms in Timeline Town) */}
             <div className="form-group">
               <label htmlFor="photo-date-input">
                 Date Taken (Organizes Timeline Town Year & Month Room)
@@ -391,7 +483,7 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
                     type="button"
                     className="btn-subtle-small"
                     onClick={() => setDateTakenInput('')}
-                    title="Clear date (moves photo to Undated Shed)"
+                    title="Clear date (moves item to Undated Shed)"
                   >
                     Undated
                   </button>
@@ -399,7 +491,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
               </div>
             </div>
 
-            {/* Color Label */}
             <div className="form-group">
               <label>XMP Color Label</label>
               <div className="color-label-dots">
@@ -419,7 +510,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
               </div>
             </div>
 
-            {/* XMP Subject Tags */}
             <div className="form-group">
               <label>Tags (XMP dc:subject)</label>
               <div className="tags-chip-list">
@@ -460,7 +550,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
               )}
             </div>
 
-            {/* Save to File / XMP CTA */}
             <div className="inspector-save-row">
               <button
                 type="submit"
@@ -481,7 +570,11 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
                 ) : (
                   <>
                     <Save size={15} />
-                    <span>Apply Rename & Write XMP Metadata</span>
+                    <span>
+                      {photo.mediaType === 'video'
+                        ? 'Apply Rename & Write .xmp Sidecar'
+                        : 'Apply Rename & Write XMP Metadata'}
+                    </span>
                   </>
                 )}
               </button>
@@ -489,7 +582,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
             </div>
           </form>
 
-          {/* Technical EXIF & Color Telemetry Readout */}
           <div className="exif-telemetry-box">
             <div className="exif-box-title">
               <Camera size={14} />
@@ -498,11 +590,15 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
             <div className="exif-grid">
               <div>
                 <span>Camera</span>
-                <strong>{photo.exif.cameraModel || 'Archival Scan'}</strong>
+                <strong>{photo.exif.cameraModel || 'Archival Capture'}</strong>
               </div>
               <div>
-                <span>Lens</span>
-                <strong>{photo.exif.lensModel || 'Prime Optics'}</strong>
+                <span>{photo.mediaType === 'video' ? 'Duration' : 'Lens'}</span>
+                <strong>
+                  {photo.mediaType === 'video'
+                    ? durStr || 'Motion Clip'
+                    : photo.exif.lensModel || 'Prime Optics'}
+                </strong>
               </div>
               <div>
                 <span>Exposure</span>

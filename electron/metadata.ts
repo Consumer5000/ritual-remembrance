@@ -271,7 +271,8 @@ export function parseDimensionsAndAnimation(buf: Buffer): {
     if (chunkType === 'VP8X' && buf.length >= 30) {
       const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
       const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
-      return { width: w, height: h, isAnimatedGif: false };
+      const isAnimated = (buf[20] & 0x02) !== 0;
+      return { width: w, height: h, isAnimatedGif: isAnimated };
     }
   }
 
@@ -648,6 +649,13 @@ export async function writeImageMetadataLossless(
   const base = path.basename(filePath, ext);
   const backupPath = path.join(dir, `${base}_original${ext}`);
 
+  // Video streams are never rewritten (multi-GB, fragile containers): metadata lives in a
+  // standard `<file>.xmp` sidecar, which Lightroom/Bridge/digiKam understand.
+  if (isVideoPath(filePath)) {
+    await fs.promises.writeFile(`${filePath}.xmp`, buildXmpPacket(payload), 'utf8');
+    return {};
+  }
+
   const originalBuf = await fs.promises.readFile(filePath);
   let createdBackupPath: string | undefined;
 
@@ -681,4 +689,21 @@ export async function writeImageMetadataLossless(
   }
 
   return { backupFilePath: createdBackupPath };
+}
+
+const VIDEO_EXTS_SET = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv']);
+
+export function isVideoPath(filePath: string): boolean {
+  return VIDEO_EXTS_SET.has(path.extname(filePath).toLowerCase());
+}
+
+/** Reads `<file>.xmp` written by Ritual Remembrance or other DAM tools. */
+export async function readSidecarXmp(filePath: string): Promise<Partial<XmpWritePayload>> {
+  const sidecarPath = `${filePath}.xmp`;
+  try {
+    const xml = await fs.promises.readFile(sidecarPath, 'utf8');
+    return parseXmpXml(xml);
+  } catch {
+    return {};
+  }
 }

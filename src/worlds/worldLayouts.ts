@@ -7,6 +7,7 @@ import {
   WorldId,
   WorldPlacement,
 } from '../types/photo';
+import { FolderTree } from './folderTree';
 
 export interface WallSegment3D {
   id: string;
@@ -38,6 +39,21 @@ export interface PortalDescriptor3D {
   photoIds: string[];
 }
 
+export interface DoorwayDescriptor {
+  id: string;
+  targetNodeId: string;
+  label: string;
+  sublabel: string;
+  position: [number, number, number];
+  rotationY: number;
+  width: number;
+  height: number;
+  previewPhotoIds: string[];
+  accentHex: string;
+  isBack?: boolean;
+  isVirtual?: boolean;
+}
+
 export interface BuiltWorldLayout {
   worldId: WorldId;
   spawnPosition: [number, number, number];
@@ -47,6 +63,8 @@ export interface BuiltWorldLayout {
   walls: WallSegment3D[];
   signs: SignLabel3D[];
   onThisDayPortal: PortalDescriptor3D;
+  doorways?: DoorwayDescriptor[];
+  spawnKey?: string;
 }
 
 const MONTH_NAMES = [
@@ -1161,3 +1179,242 @@ export function buildMazeWorld(
     },
   };
 }
+
+/**
+ * WORLD 5: DOORWAY HALLS (Folders & Subfolders as Walk-Through Portals)
+ * Renders one folder hall at a time:
+ *  - Side walls carry the photos directly inside this folder.
+ *  - Child folders (or auto-split Year/Month halls) appear as glowing arched doorways
+ *    with a live preview of their cover photo; walk through or click a doorway to step inside.
+ *  - Entry wall behind you holds a return doorway back to the parent folder.
+ */
+export function buildDoorwayWorld(
+  photos: PhotoItem[],
+  tree: FolderTree,
+  activeNodeId: string,
+  arrivalFromChildId: string | null,
+  billboardMode: BillboardMode
+): BuiltWorldLayout {
+  const node = tree.nodes.get(activeNodeId) || tree.nodes.get(tree.rootId)!;
+  const photoById = new Map(photos.map((p) => [p.id, p]));
+  const directPhotos = node.photoIds
+    .map((id) => photoById.get(id))
+    .filter((p): p is PhotoItem => Boolean(p));
+  const children = node.childIds
+    .map((id) => tree.nodes.get(id))
+    .filter((n): n is NonNullable<typeof n> => Boolean(n));
+
+  const placements: WorldPlacement[] = [];
+  const walls: WallSegment3D[] = [];
+  const signs: SignLabel3D[] = [];
+  const doorways: DoorwayDescriptor[] = [];
+
+  const farDoorChildren = children.slice(0, 8);
+  const sideDoorChildren = children.slice(8);
+
+  const farDoorSpacing = 4.2;
+  const hallWidth = Math.max(14, Math.min(36, farDoorChildren.length * farDoorSpacing + 6));
+  const halfW = hallWidth / 2;
+
+  const photoPairs = Math.ceil(directPhotos.length / 2);
+  const photoZoneEndZ = photoPairs > 0 ? -(photoPairs * 3.4 + 2) : -4;
+  const sideDoorPairs = Math.ceil(sideDoorChildren.length / 2);
+  const farZ = Math.min(-14, photoZoneEndZ - sideDoorPairs * 4.6 - 6);
+  const entryZ = 4;
+  const wallHeight = 4.6;
+
+  // Side walls (West & East)
+  walls.push(
+    {
+      id: 'door-hall-west',
+      start: [-halfW, entryZ],
+      end: [-halfW, farZ],
+      height: wallHeight,
+      thickness: 0.35,
+      colorHex: '#181c26',
+      accentHex: node.accentHex,
+    },
+    {
+      id: 'door-hall-east',
+      start: [halfW, entryZ],
+      end: [halfW, farZ],
+      height: wallHeight,
+      thickness: 0.35,
+      colorHex: '#181c26',
+      accentHex: node.accentHex,
+    },
+    {
+      id: 'door-hall-far',
+      start: [-halfW, farZ],
+      end: [halfW, farZ],
+      height: wallHeight,
+      thickness: 0.35,
+      colorHex: '#151923',
+      accentHex: node.accentHex,
+    },
+    {
+      id: 'door-hall-entry',
+      start: [-halfW, entryZ],
+      end: [halfW, entryZ],
+      height: wallHeight,
+      thickness: 0.35,
+      colorHex: '#151923',
+      accentHex: node.accentHex,
+    }
+  );
+
+  // Entry sign above hall
+  signs.push({
+    id: `door-hall-title-${node.id}`,
+    text: node.name.toUpperCase(),
+    subtext: `${directPhotos.length} works here · ${children.length} doorway${children.length === 1 ? '' : 's'} · ${node.totalCount} total`,
+    position: [0, 3.85, farZ + 0.35],
+    rotationY: 0,
+    scale: 1.05,
+    accentHex: node.accentHex,
+  });
+
+  // Back doorway on the entry wall (z = entryZ, facing -Z into the hall)
+  if (node.parentId) {
+    const parent = tree.nodes.get(node.parentId);
+    if (parent) {
+      doorways.push({
+        id: `door-back-${parent.id}`,
+        targetNodeId: parent.id,
+        label: `← ${parent.name}`,
+        sublabel: 'Return to parent hall',
+        position: [0, 0, entryZ - 0.22],
+        rotationY: Math.PI,
+        width: 2.3,
+        height: 3.3,
+        previewPhotoIds: parent.coverPhotoIds,
+        accentHex: '#d8b278',
+        isBack: true,
+      });
+    }
+  }
+
+  // Hang direct photos along West & East walls
+  for (let i = 0; i < directPhotos.length; i++) {
+    const p = directPhotos[i];
+    const onWest = i % 2 === 0;
+    const slot = Math.floor(i / 2);
+    const z = -1.8 - slot * 3.4;
+    const x = onWest ? -halfW + 0.28 : halfW - 0.28;
+    placements.push({
+      photoId: p.id,
+      position: [x, 2.0, z],
+      rotation: [0, onWest ? Math.PI / 2 : -Math.PI / 2, 0],
+      scale: getPhotoScale(p, 1.65),
+      isBillboard: resolveBillboardFlag(false, billboardMode),
+      roomLabel: node.name,
+      accentColor: p.dominantHex,
+    });
+  }
+
+  // Far-wall child doorways (up to 8 side-by-side)
+  const farCount = farDoorChildren.length;
+  for (let i = 0; i < farCount; i++) {
+    const child = farDoorChildren[i];
+    const x = (i - (farCount - 1) / 2) * farDoorSpacing;
+    const subParts: string[] = [];
+    if (child.photoIds.length > 0) subParts.push(`${child.photoIds.length} items`);
+    if (child.childIds.length > 0) subParts.push(`${child.childIds.length} doors`);
+    if (subParts.length === 0) subParts.push(`${child.totalCount} total`);
+    doorways.push({
+      id: `door-${child.id}`,
+      targetNodeId: child.id,
+      label: child.name,
+      sublabel: subParts.join(' · '),
+      position: [x, 0, farZ + 0.24],
+      rotationY: 0,
+      width: 2.4,
+      height: 3.4,
+      previewPhotoIds: child.coverPhotoIds,
+      accentHex: child.accentHex,
+      isVirtual: child.virtual,
+    });
+  }
+
+  // Overflow child doorways along the side walls past the photo zone
+  for (let i = 0; i < sideDoorChildren.length; i++) {
+    const child = sideDoorChildren[i];
+    const onWest = i % 2 === 0;
+    const slot = Math.floor(i / 2);
+    const z = photoZoneEndZ - 3.2 - slot * 4.6;
+    const x = onWest ? -halfW + 0.24 : halfW - 0.24;
+    doorways.push({
+      id: `door-${child.id}`,
+      targetNodeId: child.id,
+      label: child.name,
+      sublabel: `${child.totalCount} items`,
+      position: [x, 0, z],
+      rotationY: onWest ? Math.PI / 2 : -Math.PI / 2,
+      width: 2.4,
+      height: 3.4,
+      previewPhotoIds: child.coverPhotoIds,
+      accentHex: child.accentHex,
+      isVirtual: child.virtual,
+    });
+  }
+
+  // Spawn: if returning from a child doorway, stand 2.3m in front of that doorway facing into the hall
+  let spawnPosition: [number, number, number] = [0, 1.7, 1.6];
+  let spawnLookAt: [number, number, number] = [0, 1.75, farZ];
+  if (arrivalFromChildId) {
+    const fromDoor = doorways.find((d) => d.targetNodeId === arrivalFromChildId);
+    if (fromDoor) {
+      const nx = Math.sin(fromDoor.rotationY);
+      const nz = Math.cos(fromDoor.rotationY);
+      spawnPosition = [
+        fromDoor.position[0] + nx * 2.4,
+        1.7,
+        fromDoor.position[2] + nz * 2.4,
+      ];
+      spawnLookAt = [
+        fromDoor.position[0] + nx * 8,
+        1.75,
+        fromDoor.position[2] + nz * 8,
+      ];
+    }
+  }
+
+  const rooms: RoomDescriptor[] = [
+    {
+      id: node.id,
+      title: node.name,
+      subtitle: `${directPhotos.length} works · ${children.length} doorway${children.length === 1 ? '' : 's'}`,
+      bounds: {
+        minX: -halfW,
+        maxX: halfW,
+        minZ: farZ,
+        maxZ: entryZ,
+        centerY: 0,
+      },
+      spawnPoint: [0, 1.7, 1.6],
+      accentHex: node.accentHex,
+      photoCount: directPhotos.length,
+    },
+  ];
+
+  const otdPhotos = getOnThisDayPhotos(directPhotos.length > 0 ? directPhotos : photos);
+
+  return {
+    worldId: 'doorways',
+    spawnPosition,
+    spawnLookAt,
+    placements,
+    rooms,
+    walls,
+    signs,
+    doorways,
+    spawnKey: `${node.id}|from:${arrivalFromChildId || ''}`,
+    onThisDayPortal: {
+      position: [0, 0, Math.min(-2.5, (farZ + entryZ) * 0.5)],
+      title: `${node.name} · Hall Nexus`,
+      subtitle: `${node.totalCount} total works in this branch`,
+      photoIds: otdPhotos.map((p) => p.id),
+    },
+  };
+}
+

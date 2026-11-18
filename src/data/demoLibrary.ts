@@ -1,4 +1,4 @@
-import { PhotoItem, ColorLabel, SupportedExtension } from '../types/photo';
+import { PhotoItem, ColorLabel, SupportedExtension, MediaType } from '../types/photo';
 
 interface FolderTheme {
   folderName: string;
@@ -209,11 +209,21 @@ const ASPECT_PRESETS: { w: number; h: number }[] = [
 ];
 
 const COLOR_LABELS: ColorLabel[] = ['none', 'none', 'amber', 'emerald', 'azure', 'red', 'violet'];
-const EXTENSIONS: SupportedExtension[] = ['jpg', 'jpg', 'jpg', 'png', 'webp', 'gif'];
+const EXTENSIONS: SupportedExtension[] = [
+  'jpg',
+  'jpg',
+  'jpg',
+  'png',
+  'webp',
+  'gif',
+  'jpg',
+  'mp4',
+  'mov',
+];
 
 /**
- * Generates 216 rich starter photos spanning 2021-2026 across all 12 months,
- * including "On This Day" matches and undated archival pieces.
+ * Generates 216 rich starter items (photos, animated GIFs, and motion reels)
+ * spanning 2021-2026 across all 12 months, including "On This Day" matches and undated archival pieces.
  */
 export function generateStarterLibrary(): PhotoItem[] {
   const now = new Date();
@@ -231,12 +241,14 @@ export function generateStarterLibrary(): PhotoItem[] {
     const title = editionNum > 1 ? `${titleBase} · Series ${editionNum}` : titleBase;
 
     const ext = EXTENSIONS[i % EXTENSIONS.length];
+    const mediaType: MediaType = ext === 'mp4' || ext === 'mov' ? 'video' : 'image';
     const isAnimatedGif = ext === 'gif';
+    const durationSec = mediaType === 'video' ? 8 + ((i * 7) % 34) : undefined;
     const paddedIndex = String(i + 1).padStart(4, '0');
     const fileName = `RR_${paddedIndex}_${titleBase.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 18)}.${ext}`;
     const filePath = `${theme.folderPath}\\${fileName}`;
 
-    const dim = ASPECT_PRESETS[i % ASPECT_PRESETS.length];
+    const dim = mediaType === 'video' ? { w: 3840, h: 2160 } : ASPECT_PRESETS[i % ASPECT_PRESETS.length];
     const baseHue = theme.baseHues[i % theme.baseHues.length];
     const hue = (baseHue + ((i * 17) % 36) - 18 + 360) % 360;
     const sat = 46 + ((i * 13) % 44);
@@ -245,7 +257,6 @@ export function generateStarterLibrary(): PhotoItem[] {
     const secondaryHue = (hue + 42 + (i % 60)) % 360;
     const secondaryHex = hslToHex(secondaryHue, Math.max(30, sat - 12), Math.min(82, light + 18));
 
-    // Determine date: make 10 items "On This Day" across 2021-2025, and 6 items Undated (for the Timeline Town Shed!)
     const isUndated = i >= 210;
     const isOnThisDayItem = !isUndated && i < 10;
 
@@ -280,6 +291,7 @@ export function generateStarterLibrary(): PhotoItem[] {
     const itemTags = [...theme.tags];
     if (isOnThisDayItem) itemTags.push('OnThisDay');
     if (isAnimatedGif) itemTags.push('Animated');
+    if (mediaType === 'video') itemTags.push('MotionReel');
 
     items.push({
       id: `demo-photo-${paddedIndex}`,
@@ -288,7 +300,7 @@ export function generateStarterLibrary(): PhotoItem[] {
       folderName: theme.folderName,
       folderPath: theme.folderPath,
       extension: ext,
-      fileSizeBytes: 2_400_000 + ((i * 317_400) % 14_800_000),
+      fileSizeBytes: mediaType === 'video' ? 18_000_000 + ((i * 1_100_000) % 45_000_000) : 2_400_000 + ((i * 317_400) % 14_800_000),
       width: dim.w,
       height: dim.h,
       aspectRatio: Number((dim.w / dim.h).toFixed(4)),
@@ -312,7 +324,7 @@ export function generateStarterLibrary(): PhotoItem[] {
         lensModel: cam.lens,
         iso: [64, 100, 160, 400, 800, 1600][i % 6],
         aperture: ['f/1.4', 'f/1.8', 'f/2.0', 'f/2.8', 'f/4.0', 'f/5.6'][i % 6],
-        shutterSpeed: ['1/1000s', '1/500s', '1/250s', '1/125s', '1/60s', '2.5s'][i % 6],
+        shutterSpeed: mediaType === 'video' ? '24fps · 180°' : ['1/1000s', '1/500s', '1/250s', '1/125s', '1/60s', '2.5s'][i % 6],
         focalLength: ['14mm', '24mm', '35mm', '50mm', '80mm', '135mm'][i % 6],
         gpsLat: Number((loc.lat + ((i % 9) - 4) * 0.012).toFixed(4)),
         gpsLng: Number((loc.lng + ((i % 7) - 3) * 0.015).toFixed(4)),
@@ -320,6 +332,9 @@ export function generateStarterLibrary(): PhotoItem[] {
       },
       isAnimatedGif,
       isDemo: true,
+      mediaType,
+      durationSec,
+      hasAudio: false,
     });
   }
 

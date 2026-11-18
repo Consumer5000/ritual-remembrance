@@ -1,19 +1,15 @@
-import {
-  app,
-  BrowserWindow,
-  dialog,
-  ipcMain,
-  protocol,
-  shell,
-} from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
-import { LibraryStore } from './libraryStore';
+import { Readable } from 'stream';
+import { GeneratedThumbPayload, LibraryStore } from './libraryStore';
 
-// Enable full GPU utilization for WebGL2 / Three.js
+// Full GPU utilisation for WebGL2 / Three.js and hardware video decode
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
+// Let wall-mounted videos start (with spatial audio) without a click first
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -31,21 +27,91 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow: BrowserWindow | null = null;
 let store: LibraryStore | null = null;
 
+const MIME_TYPES: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  // QuickTime is ISO-BMFF; Chromium's demuxer handles it when announced as mp4
+  '.mov': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mkv': 'video/webm',
+  '.ogv': 'video/ogg',
+};
+
 function getMimeType(filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase();
-  switch (ext) {
-    case '.jpg':
-    case '.jpeg':
-      return 'image/jpeg';
-    case '.png':
-      return 'image/png';
-    case '.webp':
-      return 'image/webp';
-    case '.gif':
-      return 'image/gif';
-    default:
-      return 'application/octet-stream';
+  return MIME_TYPES[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
+}
+
+function fileStreamBody(filePath: string, start?: number, end?: number): any {
+  const nodeStream = fs.createReadStream(filePath, start !== undefined ? { start, end } : undefined);
+  return Readable.toWeb(nodeStream);
+}
+
+/**
+ * Serves library media with HTTP Range support so multi-GB videos stream and seek
+ * instead of being read into memory.
+ */
+async function handleRitualRequest(request: Request): Promise<Response> {
+  try {
+    const url = new URL(request.url);
+    const filePath = url.searchParams.get('path'); // already percent-decoded
+    if (!filePath) return new Response('Missing path', { status: 400 });
+    if (!store || !store.isServablePath(filePath)) return new Response('Forbidden', { status: 403 });
+
+    const stat = await fs.promises.stat(filePath).catch(() => null);
+    if (!stat || !stat.isFile()) return new Response('Not found', { status: 404 });
+
+    const size = stat.size;
+    const baseHeaders: Record<string, string> = {
+      'Content-Type': getMimeType(filePath),
+      'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'public, max-age=31536000',
+    };
+
+    const range = request.headers.get('range');
+    if (range) {
+      const m = /bytes=(\d*)-(\d*)/.exec(range);
+      if (m) {
+        let start = m[1] ? parseInt(m[1], 10) : NaN;
+        let end = m[2] ? parseInt(m[2], 10) : NaN;
+        if (isNaN(start)) {
+          const suffix = isNaN(end) ? 0 : end;
+          start = Math.max(0, size - suffix);
+          end = size - 1;
+        } else if (isNaN(end) || end >= size) {
+          end = size - 1;
+        }
+        if (start >= size || start > end) {
+          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+        }
+        return new Response(fileStreamBody(filePath, start, end), {
+          status: 206,
+          headers: {
+            ...baseHeaders,
+            'Content-Range': `bytes ${start}-${end}/${size}`,
+            'Content-Length': String(end - start + 1),
+          },
+        });
+      }
+    }
+
+    return new Response(fileStreamBody(filePath), {
+      status: 200,
+      headers: { ...baseHeaders, 'Content-Length': String(size) },
+    });
+  } catch (err: any) {
+    return new Response(String(err?.message || 'Error'), { status: 500 });
   }
+}
+
+function libraryState() {
+  if (!store) return { folders: [], photos: [], undoStack: [] };
+  return { folders: store.getFolders(), photos: store.getPhotos(), undoStack: store.getUndoStack() };
 }
 
 function createWindow(): void {
@@ -62,15 +128,13 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: true,
+      backgroundThrottling: false,
     },
   });
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devServerUrl) {
-    mainWindow.loadURL(devServerUrl);
-  } else {
-    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
-  }
+  if (devServerUrl) mainWindow.loadURL(devServerUrl);
+  else mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -79,76 +143,30 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   store = new LibraryStore(app.getPath('userData'));
+  protocol.handle('ritual', handleRitualRequest);
 
-  protocol.handle('ritual', async (request) => {
-    try {
-      const url = new URL(request.url);
-      const rawPath = url.searchParams.get('path');
-      if (!rawPath) {
-        return new Response('Missing path', { status: 400 });
-      }
-      const decodedPath = decodeURIComponent(rawPath);
-      if (!fs.existsSync(decodedPath)) {
-        return new Response('Not found', { status: 404 });
-      }
-      const data = await fs.promises.readFile(decodedPath);
-      return new Response(data, {
-        status: 200,
-        headers: {
-          'Content-Type': getMimeType(decodedPath),
-          'Cache-Control': 'public, max-age=31536000',
-          'Access-Control-Allow-Origin': '*',
-        },
-      });
-    } catch (err: any) {
-      return new Response(String(err?.message || 'Error'), { status: 500 });
-    }
-  });
-
-  ipcMain.handle('ritual:getInitialState', async () => {
-    if (!store) return { folders: [], photos: [], undoStack: [] };
-    return {
-      folders: store.getFolders(),
-      photos: store.getPhotos(),
-      undoStack: store.getUndoStack(),
-    };
-  });
+  ipcMain.handle('ritual:getInitialState', async () => libraryState());
 
   ipcMain.handle('ritual:selectFolder', async () => {
     if (!store || !mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'Select Photo Folders for Ritual Remembrance',
+      title: 'Select Photo & Video Folders for Ritual Remembrance',
       properties: ['openDirectory', 'multiSelections'],
     });
-    if (result.canceled || result.filePaths.length === 0) {
-      return null;
-    }
+    if (result.canceled || result.filePaths.length === 0) return null;
 
     for (const folder of result.filePaths) {
       await store.addFolder(folder, (scanned, total) => {
-        mainWindow?.webContents.send('ritual:scanProgress', {
-          folder,
-          scanned,
-          total,
-        });
+        mainWindow?.webContents.send('ritual:scanProgress', { folder, scanned, total });
       });
     }
-
-    return {
-      folders: store.getFolders(),
-      photos: store.getPhotos(),
-      undoStack: store.getUndoStack(),
-    };
+    return libraryState();
   });
 
   ipcMain.handle('ritual:removeFolder', async (_evt, folderPath: string) => {
     if (!store) return null;
     store.removeFolder(folderPath);
-    return {
-      folders: store.getFolders(),
-      photos: store.getPhotos(),
-      undoStack: store.getUndoStack(),
-    };
+    return libraryState();
   });
 
   ipcMain.handle(
@@ -163,6 +181,11 @@ app.whenReady().then(() => {
       return store.updatePhotoOnDisk(photoId, patch, options);
     }
   );
+
+  ipcMain.handle('ritual:saveGeneratedThumb', async (_evt, photoId: string, payload: GeneratedThumbPayload) => {
+    if (!store) throw new Error('Library store not initialized');
+    return store.saveGeneratedThumb(photoId, payload);
+  });
 
   ipcMain.handle('ritual:undo', async () => {
     if (!store) throw new Error('Library store not initialized');
@@ -188,14 +211,14 @@ app.whenReady().then(() => {
   createWindow();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
+app.on('before-quit', () => {
+  store?.saveToDisk();
+});
+
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  if (process.platform !== 'darwin') app.quit();
 });
