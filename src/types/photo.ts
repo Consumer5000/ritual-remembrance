@@ -69,7 +69,6 @@ export interface PhotoItem {
   thumb1024Url?: string;
   fullUrl?: string;
   isAnimatedGif?: boolean;
-  isDemo?: boolean;
   hasOriginalBackup?: boolean;
   mediaType: MediaType;
   durationSec?: number;
@@ -80,19 +79,49 @@ export interface PhotoItem {
   unplayable?: boolean;
 }
 
-export type WorldId = 'gallery' | 'space' | 'timeline' | 'maze' | 'doorways';
+/**
+ * The 7 unified 3D worlds combining Monarch Plaza (Drift Hall) and Ritual Remembrance:
+ *  1. gallery  — Enfilade Museum Rooms (with ceilings, cut-out door lintels & runner path)
+ *  2. doorways — Doorway Halls (folders & subfolders as physical walk-through portals)
+ *  3. tunnel   — Infinite Vortex Tunnel (360° seamless looping ring tunnel)
+ *  4. space    — Aether Expanse (6-DOF flight: Free Float, 3D Color/Vibe, Helix Spiral, Folder Galaxies)
+ *  5. timeline — Timeline Town (Houses by Year, 12 Month Rooms, Undated Shed)
+ *  6. maze     — Carved Labyrinth (Recursive-backtracker DFS maze with Flashlight + Endless Hallway)
+ *  7. runway   — Chronological Date Runway (Open grid with floating serif month headers)
+ */
+export type WorldId =
+  | 'gallery'
+  | 'doorways'
+  | 'tunnel'
+  | 'space'
+  | 'timeline'
+  | 'maze'
+  | 'runway';
+
+export type SurfaceMode = '3d' | 'index';
 
 export type SpaceClusterMode =
+  | 'float'
   | 'color-vibe'
-  | 'folder-galaxies'
-  | 'chrono-spiral'
-  | 'deep-scatter';
+  | 'spiral'
+  | 'folder-galaxies';
+
+export type GalleryGroupBy = 'folder' | 'date';
+
+export type SortKey = 'oldest' | 'newest' | 'name' | 'folder';
 
 export type MazeSubMode = 'labyrinth' | 'hallway';
 
 export type FrameStyle = 'classic-mat' | 'frameless' | 'obsidian' | 'halo';
 
 export type BillboardMode = 'recommended' | 'always-billboard' | 'always-flat';
+
+export type LookMode = 'natural' | 'dream';
+
+export interface PhotoUserMark {
+  hidden?: boolean;
+  albums?: string[];
+}
 
 export interface PhotoMetadataPatch {
   newFileName?: string;
@@ -118,6 +147,7 @@ export interface UndoRecord {
 
 export interface AppSettings {
   frameStyle: FrameStyle;
+  lookMode: LookMode;
   dynamicRoomLighting: boolean;
   billboardMode: BillboardMode;
   readOnlyMode: boolean;
@@ -126,6 +156,12 @@ export interface AppSettings {
   moveSpeed: number;
   mouseSensitivity: number;
   fov: number;
+  fogDensity: number;
+  photoScale: number;
+  runwayColumns: number;
+  autoGlide: boolean;
+  showFilmstrip: boolean;
+  showMinimap: boolean;
   autoTourIntervalSec: number;
   showCaptionsIn3D: boolean;
   /** Include video files (mp4, mov, webm, mkv...) in the worlds. */
@@ -151,12 +187,26 @@ export interface WorldPlacement {
   photoId: string;
   position: [number, number, number];
   rotation: [number, number, number];
+  /** Optional unit surface normal (used for precise focus fly-to and twin loop clones). */
+  normal?: [number, number, number];
   scale: [number, number];
   isBillboard: boolean;
+  phase?: number;
   roomLabel?: string;
   yearHouse?: number | 'undated';
   monthRoom?: number;
   accentColor?: string;
+}
+
+export type BlockColorKind = 'wall' | 'floor' | 'ceiling' | 'path' | 'trim';
+
+/** Instanced axis-aligned architectural block (Monarch-style fast rooms, ceilings, door lintels, and maze walls). */
+export interface Block3D {
+  position: [number, number, number];
+  size: [number, number, number];
+  solid: boolean;
+  color: BlockColorKind;
+  accentHex?: string;
 }
 
 export interface RoomDescriptor {

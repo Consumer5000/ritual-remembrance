@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
   Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   Compass,
   ExternalLink,
+  Eye,
+  EyeOff,
   Film,
   FolderOpen,
   Heart,
@@ -25,15 +28,14 @@ import {
   PhotoItem,
   PhotoMetadataPatch,
 } from '../types/photo';
-import {
-  getDemoPhotoDataUrl,
-  renderDemoPhotoCanvas,
-} from '../utils/proceduralArtTexture';
 
 interface PhotoInspectorModalProps {
   photo: PhotoItem;
   readOnlyMode: boolean;
   isDesktopApp: boolean;
+  isHidden?: boolean;
+  photoAlbums?: string[];
+  allAlbums?: string[];
   onClose: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -42,6 +44,9 @@ interface PhotoInspectorModalProps {
   onShowInExplorer: (filePath: string) => void;
   onOpenExternalApp: (filePath: string) => void;
   onCaptureVideoPoster?: (photoId: string, videoEl: HTMLVideoElement) => void;
+  onToggleHidden?: (photoId: string) => void;
+  onToggleAlbum?: (photoId: string, albumName: string) => void;
+  onCreateAlbum?: (photoId: string, albumName: string) => void;
 }
 
 const COLOR_LABELS: { id: ColorLabel; name: string; hex: string }[] = [
@@ -65,6 +70,9 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
   photo,
   readOnlyMode,
   isDesktopApp,
+  isHidden = false,
+  photoAlbums = [],
+  allAlbums = [],
   onClose,
   onPrev,
   onNext,
@@ -73,6 +81,9 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
   onShowInExplorer,
   onOpenExternalApp,
   onCaptureVideoPoster,
+  onToggleHidden,
+  onToggleAlbum,
+  onCreateAlbum,
 }) => {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -94,10 +105,10 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
   );
   const [tags, setTags] = useState<string[]>(photo.tags);
   const [newTagInput, setNewTagInput] = useState('');
+  const [newAlbumInput, setNewAlbumInput] = useState('');
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState('');
 
-  const animCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -122,24 +133,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
       videoRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate]);
-
-  // Animated playback in inspector for demo GIFs or demo motion reels
-  const isDemoAnimated = Boolean(photo.isDemo && (photo.isAnimatedGif || photo.mediaType === 'video'));
-  useEffect(() => {
-    if (!isDemoAnimated || !animCanvasRef.current) return;
-    let frame = 0;
-    let raf = 0;
-    const renderLoop = () => {
-      frame += 0.04 * playbackRate;
-      const target = animCanvasRef.current;
-      if (target) {
-        renderDemoPhotoCanvas(photo, 1024, frame, target);
-      }
-      raf = requestAnimationFrame(renderLoop);
-    };
-    raf = requestAnimationFrame(renderLoop);
-    return () => cancelAnimationFrame(raf);
-  }, [photo, isDemoAnimated, playbackRate]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -193,11 +186,15 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
     setNewTagInput('');
   };
 
-  const isRealVideo = photo.mediaType === 'video' && !photo.isDemo && Boolean(photo.fullUrl);
-  const imageSrc =
-    photo.fullUrl ||
-    photo.thumb1024Url ||
-    (photo.isDemo ? getDemoPhotoDataUrl(photo, 1024) : '');
+  const handleAddAlbum = () => {
+    const clean = newAlbumInput.trim();
+    if (!clean || !onCreateAlbum) return;
+    onCreateAlbum(photo.id, clean);
+    setNewAlbumInput('');
+  };
+
+  const isRealVideo = photo.mediaType === 'video' && Boolean(photo.fullUrl);
+  const imageSrc = photo.fullUrl || photo.thumb1024Url || photo.thumb256Url || '';
 
   const fileSizeMb = (photo.fileSizeBytes / (1024 * 1024)).toFixed(2);
   const durStr = formatDuration(photo.durationSec);
@@ -347,8 +344,6 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
                 loop={loopVideo}
                 playsInline
               />
-            ) : isDemoAnimated ? (
-              <canvas ref={animCanvasRef} className="inspector-artwork-img" />
             ) : (
               <img
                 src={imageSrc}
@@ -384,13 +379,13 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
           </div>
         </div>
 
-        {/* Right: Metadata Details, Disk File Rename & XMP Writer Panel */}
+        {/* Right: Metadata Details, Custom Albums, Hide Toggle, Disk Rename & XMP Writer Panel */}
         <aside className="inspector-sidebar">
           <div className="inspector-sidebar-header">
             <div>
               <span className="eyebrow-label">
                 {photo.mediaType === 'video'
-                  ? 'VIDEO INSPECTOR & XMP SIDECAR WRITER'
+                  ? 'VIDEO STUDIO & XMP SIDECAR WRITER'
                   : 'ARCHIVE INSPECTOR & XMP WRITER'}
               </span>
               <h2 className="inspector-title">{photo.title}</h2>
@@ -408,14 +403,28 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
 
           <form className="inspector-form" onSubmit={handleSave}>
             <div className="inspector-rating-bar">
-              <button
-                type="button"
-                className={`fav-toggle-btn ${favorite ? 'active' : ''}`}
-                onClick={() => setFavorite((f) => !f)}
-              >
-                <Heart size={16} fill={favorite ? 'currentColor' : 'none'} />
-                <span>{favorite ? 'Favorited' : 'Favorite'}</span>
-              </button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className={`fav-toggle-btn ${favorite ? 'active' : ''}`}
+                  onClick={() => setFavorite((f) => !f)}
+                >
+                  <Heart size={15} fill={favorite ? 'currentColor' : 'none'} />
+                  <span>{favorite ? 'Favorited' : 'Favorite'}</span>
+                </button>
+
+                {onToggleHidden && (
+                  <button
+                    type="button"
+                    className={`fav-toggle-btn ${isHidden ? 'active' : ''}`}
+                    onClick={() => onToggleHidden(photo.id)}
+                    title="Hide this item from 3D worlds unless 'Show Hidden' is enabled"
+                  >
+                    {isHidden ? <Eye size={15} /> : <EyeOff size={15} />}
+                    <span>{isHidden ? 'Hidden' : 'Hide'}</span>
+                  </button>
+                )}
+              </div>
 
               <div className="star-rating-group" title="XMP Star Rating (1-5)">
                 {[1, 2, 3, 4, 5].map((star) => (
@@ -468,7 +477,7 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
 
             <div className="form-group">
               <label htmlFor="photo-date-input">
-                Date Taken (Organizes Timeline Town Year & Month Room)
+                Date Taken (Organizes Timeline Town & Date Runway)
               </label>
               <div className="date-input-row">
                 <input
@@ -549,6 +558,50 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Custom Albums (Monarch Plaza feature) */}
+            {(onToggleAlbum || onCreateAlbum) && (
+              <div className="form-group">
+                <label>
+                  <Bookmark size={12} /> Custom Albums
+                </label>
+                {allAlbums.length > 0 && (
+                  <div className="tags-chip-list">
+                    {allAlbums.map((alb) => {
+                      const active = photoAlbums.includes(alb);
+                      return (
+                        <button
+                          key={alb}
+                          type="button"
+                          className={`color-dot-btn ${active ? 'selected' : ''}`}
+                          onClick={() => onToggleAlbum?.(photo.id, alb)}
+                        >
+                          <Bookmark size={11} />
+                          <span>{alb}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="tag-add-row">
+                  <input
+                    type="text"
+                    placeholder="New album name..."
+                    value={newAlbumInput}
+                    onChange={(e) => setNewAlbumInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddAlbum();
+                      }
+                    }}
+                  />
+                  <button type="button" className="btn-subtle-small" onClick={handleAddAlbum}>
+                    Create
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="inspector-save-row">
               <button
@@ -633,7 +686,7 @@ export const PhotoInspectorModal: React.FC<PhotoInspectorModalProps> = ({
               </div>
             </div>
 
-            {isDesktopApp && !photo.isDemo && (
+            {isDesktopApp && (
               <div className="explorer-actions-row">
                 <button
                   type="button"

@@ -1,17 +1,17 @@
 :root {
-  --bg-obsidian: #090b10;
-  --bg-surface: rgba(16, 19, 27, 0.86);
-  --bg-surface-solid: #12151f;
-  --bg-elevated: rgba(25, 29, 40, 0.92);
-  --border-subtle: rgba(245, 242, 235, 0.11);
-  --border-gold: rgba(212, 163, 89, 0.45);
-  --text-primary: #f5f2eb;
-  --text-secondary: rgba(245, 242, 235, 0.72);
-  --text-muted: rgba(245, 242, 235, 0.48);
-  --accent-gold: #d4a359;
-  --accent-gold-bright: #f0be6e;
-  --accent-cyan: #63a4ff;
-  --font-serif: 'Cormorant Garamond', Georgia, serif;
+  --bg-obsidian: #141210;
+  --bg-surface: rgba(30, 27, 23, 0.88);
+  --bg-surface-solid: #1e1b17;
+  --bg-elevated: rgba(38, 34, 29, 0.94);
+  --border-subtle: rgba(244, 239, 230, 0.12);
+  --border-gold: rgba(215, 181, 109, 0.48);
+  --text-primary: #f4efe6;
+  --text-secondary: rgba(244, 239, 230, 0.74);
+  --text-muted: rgba(244, 239, 230, 0.48);
+  --accent-gold: #d7b56d;
+  --accent-gold-bright: #e8c982;
+  --accent-cyan: #5ee0d0;
+  --font-serif: 'Fraunces', 'Cormorant Garamond', Georgia, serif;
   --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono', monospace;
 }
@@ -1184,9 +1184,406 @@ body,
   gap: 12px;
   padding: 20px 28px;
   border-radius: 14px;
-  background: rgba(11, 13, 19, 0.92);
-  border: 1px solid rgba(212, 163, 89, 0.4);
+  background: rgba(22, 20, 17, 0.94);
+  border: 1px solid rgba(215, 181, 109, 0.4);
   color: var(--text-primary);
   z-index: 22;
 }
+
+.form-group input[type='date'] {
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(16, 14, 12, 0.75);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+}
+
+.compass-pill {
+  color: var(--accent-gold-bright);
+  font-weight: 600;
+}
+
+.center-aim-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: rgba(244, 239, 230, 0.65);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+  z-index: 12;
+}
+
+.top-load-meter {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  z-index: 60;
+}
+
+.top-load-meter-fill {
+  width: 38%;
+  height: 100%;
+  background: var(--accent-gold-bright);
+  animation: load-slide 1.15s ease-in-out infinite;
+}
+
+@keyframes load-slide {
+  from {
+    transform: translateX(-120%);
+  }
+  to {
+    transform: translateX(320%);
+  }
+}
+
+/* Sanctuary Welcome Drop Stage (Clean Folder-First Launch) */
+.sanctuary-welcome-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: radial-gradient(circle at 50% 42%, rgba(28, 25, 21, 0.78), rgba(14, 12, 10, 0.94));
+  z-index: 18;
+}
+
+.welcome-card {
+  max-width: 560px;
+  width: 100%;
+  padding: 36px 38px;
+  border-radius: 18px;
+  background: rgba(30, 27, 23, 0.92);
+  backdrop-filter: blur(22px);
+  border: 1px solid rgba(215, 181, 109, 0.35);
+  box-shadow: 0 28px 68px rgba(0, 0, 0, 0.65);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.welcome-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.16em;
+  color: var(--accent-gold);
+}
+
+.welcome-title {
+  font-family: var(--font-serif);
+  font-size: 2.1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.15;
+}
+
+.welcome-desc {
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.welcome-actions {
+  margin-top: 6px;
+}
+
+.welcome-cta {
+  padding: 13px 26px;
+  font-size: 0.92rem;
+  border-radius: 11px;
+}
+
+.welcome-path-form {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.welcome-path-form input {
+  flex: 1;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(14, 12, 10, 0.8);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+}
+
+.welcome-drop-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed rgba(215, 181, 109, 0.32);
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.drag-drop-fullscreen-veil {
+  position: fixed;
+  inset: 0;
+  background: rgba(16, 14, 12, 0.86);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 80;
+}
+
+.drag-drop-box {
+  padding: 36px 48px;
+  border-radius: 18px;
+  border: 2px dashed var(--accent-gold-bright);
+  background: rgba(30, 27, 23, 0.94);
+  color: var(--accent-gold-bright);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.drag-drop-box h3 {
+  font-family: var(--font-serif);
+  font-size: 1.75rem;
+  color: var(--text-primary);
+}
+
+.drag-drop-box p {
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+/* Monarch Plaza Bottom Filmstrip Scrubber Dock */
+.filmstrip-dock {
+  position: absolute;
+  left: 18px;
+  right: 220px;
+  bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 14px 10px;
+  border-radius: 14px;
+  background: rgba(24, 21, 18, 0.84);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--border-subtle);
+  z-index: 16;
+}
+
+.filmstrip-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  color: var(--text-muted);
+}
+
+.filmstrip-date-readout {
+  color: var(--text-secondary);
+}
+
+.filmstrip-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filmstrip-step-btn {
+  width: 28px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.filmstrip-step-btn:hover {
+  border-color: var(--accent-gold);
+}
+
+.filmstrip-range {
+  flex: 1;
+  accent-color: var(--accent-gold);
+  cursor: pointer;
+}
+
+.filmstrip-thumbs-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-top: 2px;
+}
+
+.filmstrip-thumb-btn {
+  position: relative;
+  width: 44px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  background: #1a1815;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 120ms ease;
+}
+
+.filmstrip-thumb-btn:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-gold);
+}
+
+.filmstrip-thumb-btn.active {
+  border-color: var(--accent-gold-bright);
+  box-shadow: 0 0 0 1px var(--accent-gold-bright);
+}
+
+.filmstrip-thumb-btn img,
+.filmstrip-thumb-fallback {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.filmstrip-video-dot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  font-size: 0.52rem;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.78);
+  color: var(--accent-gold-bright);
+}
+
+/* 2D Contact Sheet Index Overlay (Monarch Plaza 'All photos' view) */
+.contact-sheet-overlay {
+  position: absolute;
+  inset: 0;
+  padding: 88px 28px 36px;
+  background: rgba(18, 16, 13, 0.96);
+  backdrop-filter: blur(18px);
+  overflow-y: auto;
+  z-index: 19;
+}
+
+.contact-sheet-header {
+  max-width: 1320px;
+  margin: 0 auto 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.contact-sheet-header h2 {
+  font-family: var(--font-serif);
+  font-size: 1.65rem;
+  color: var(--text-primary);
+}
+
+.contact-sheet-header p {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.contact-sheet-grid {
+  max-width: 1320px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 12px;
+}
+
+.contact-sheet-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: rgba(34, 31, 27, 0.9);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 120ms ease;
+}
+
+.contact-sheet-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-gold);
+}
+
+.contact-sheet-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: #161411;
+  overflow: hidden;
+}
+
+.contact-sheet-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.contact-fav-star {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  color: var(--accent-gold-bright);
+  font-size: 0.85rem;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+.contact-sheet-meta {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.contact-sheet-meta strong {
+  font-size: 0.78rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.contact-sheet-meta span {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 

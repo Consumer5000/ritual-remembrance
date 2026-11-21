@@ -11,6 +11,79 @@ import { sampleCanvasColors } from './colorSampling';
 const VIDEO_SET = new Set<string>(VIDEO_EXTENSIONS);
 const SUPPORTED = new Set<string>([...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS]);
 
+/**
+ * Recursively extracts File objects from a drag-and-drop DataTransfer
+ * (using webkitGetAsEntry so dropped folders and nested subfolders are traversed).
+ */
+export async function extractFilesFromDataTransfer(
+  dataTransfer: DataTransfer
+): Promise<{ files: File[]; nativeFolderPaths: string[] }> {
+  const nativeFolderPaths: string[] = [];
+  const rawFiles = Array.from(dataTransfer.files || []);
+  for (const f of rawFiles) {
+    const electronPath = (f as any).path;
+    if (typeof electronPath === 'string' && electronPath.length > 0) {
+      nativeFolderPaths.push(electronPath);
+    }
+  }
+
+  const items = Array.from(dataTransfer.items || []);
+  const entries: any[] = [];
+  for (const item of items) {
+    if (item.kind === 'file') {
+      const entry = (item as any).webkitGetAsEntry?.();
+      if (entry) entries.push(entry);
+    }
+  }
+
+  if (entries.length === 0) {
+    return { files: rawFiles, nativeFolderPaths };
+  }
+
+  const collected: File[] = [];
+
+  async function walkEntry(entry: any, prefix: string): Promise<void> {
+    if (!entry) return;
+    if (entry.isFile) {
+      const file: File | null = await new Promise((resolve) =>
+        entry.file((f: File) => resolve(f), () => resolve(null))
+      );
+      if (file) {
+        const rel = prefix ? `${prefix}/${file.name}` : file.name;
+        try {
+          Object.defineProperty(file, 'webkitRelativePath', {
+            value: rel,
+            configurable: true,
+          });
+        } catch {
+          // ignore
+        }
+        collected.push(file);
+      }
+    } else if (entry.isDirectory) {
+      const dirReader = entry.createReader();
+      const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const children: any[] = [];
+      while (true) {
+        const batch: any[] = await new Promise((resolve) =>
+          dirReader.readEntries((b: any[]) => resolve(b || []), () => resolve([]))
+        );
+        if (!batch.length) break;
+        children.push(...batch);
+      }
+      for (const child of children) {
+        await walkEntry(child, nextPrefix);
+      }
+    }
+  }
+
+  for (const entry of entries) {
+    await walkEntry(entry, '');
+  }
+
+  return { files: collected.length > 0 ? collected : rawFiles, nativeFolderPaths };
+}
+
 async function isAnimatedImageFile(file: File, ext: string): Promise<boolean> {
   if (ext !== 'gif' && ext !== 'webp') return false;
   try {
@@ -187,7 +260,6 @@ export async function processBrowserFileList(
       thumb1024Url: mediaType === 'video' ? undefined : objectUrl,
       fullUrl: objectUrl,
       isAnimatedGif,
-      isDemo: false,
       mediaType,
       hasAudio: mediaType === 'video' ? true : undefined,
       needsThumb,

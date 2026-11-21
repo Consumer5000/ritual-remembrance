@@ -3,9 +3,12 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   AppSettings,
+  Block3D,
+  BlockColorKind,
   MazeSubMode,
   PhotoItem,
   SpaceClusterMode,
@@ -41,7 +44,12 @@ interface Canvas3DWorldProps {
     action: { type: 'favorite' } | { type: 'rating'; rating: number }
   ) => void;
   onOpenOnThisDayModal: () => void;
-  onPlayerTransformChange: (pos: [number, number, number], yaw: number, currentRoomTitle: string) => void;
+  onPlayerTransformChange: (
+    pos: [number, number, number],
+    yaw: number,
+    currentRoomTitle: string,
+    compassHeading: string
+  ) => void;
   onAutoTourPhotoChange: (photo: PhotoItem | null) => void;
   onEnterDoorway?: (targetNodeId: string, isBack?: boolean) => void;
 }
@@ -49,7 +57,10 @@ interface Canvas3DWorldProps {
 interface PhotoMeshRecord {
   photoId: string;
   placement: WorldPlacement;
+  basePosition: THREE.Vector3;
+  normal: THREE.Vector3;
   group: THREE.Group;
+  twinGroup?: THREE.Group;
   artMesh: THREE.Mesh;
   artMat: THREE.MeshBasicMaterial;
   frameMesh: THREE.Mesh;
@@ -71,34 +82,96 @@ interface DoorwayRecord {
   swirlMat: THREE.ShaderMaterial;
 }
 
+const PALETTE_NATURAL = {
+  bg: '#161410',
+  wall: 0x383430,
+  floor: 0x262320,
+  ceiling: 0x3f3a35,
+  path: 0xb7aa96,
+  trim: 0xd7b56d,
+};
+
+const PALETTE_DREAM = {
+  bg: '#0e0916',
+  wall: 0x261e3d,
+  floor: 0x130e21,
+  ceiling: 0x1f1733,
+  path: 0x5ee0d0,
+  trim: 0x7ef0e2,
+};
+
+function compassHeadingOf(yaw: number): string {
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const deg = (((-yaw * 180) / Math.PI) % 360 + 360) % 360;
+  return dirs[Math.round(deg / 45) % 8]!;
+}
+
+function isWalkWorld(worldId: WorldId, spaceClusterMode: SpaceClusterMode): boolean {
+  if (worldId === 'tunnel' || worldId === 'runway') return false;
+  if (worldId === 'space') return spaceClusterMode === 'spiral';
+  return true;
+}
+
+function orientObjectByNormal(obj: THREE.Object3D, normal: THREE.Vector3): void {
+  const up = new THREE.Vector3(0, 1, 0);
+  const basisZ = normal.clone().normalize();
+  const basisX = new THREE.Vector3().crossVectors(up, basisZ);
+  if (basisX.lengthSq() < 1e-6) basisX.set(1, 0, 0);
+  basisX.normalize();
+  const basisY = new THREE.Vector3().crossVectors(basisZ, basisX).normalize();
+  const mat = new THREE.Matrix4().makeBasis(basisX, basisY, basisZ);
+  obj.quaternion.setFromRotationMatrix(mat);
+}
+
 function createSignTexture(sign: SignLabel3D): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = 'rgba(12, 14, 20, 0.88)';
+  ctx.fillStyle = 'rgba(18, 16, 14, 0.9)';
   ctx.beginPath();
-  ctx.roundRect(12, 12, 1000, 232, 20);
+  ctx.roundRect(12, 12, 1000, 232, 18);
   ctx.fill();
 
-  ctx.strokeStyle = sign.accentHex || '#d4a359';
+  ctx.strokeStyle = sign.accentHex || '#d7b56d';
   ctx.lineWidth = 4;
   ctx.stroke();
 
-  ctx.fillStyle = sign.accentHex || '#d4a359';
+  ctx.fillStyle = sign.accentHex || '#d7b56d';
   ctx.fillRect(42, 48, 8, 160);
 
-  ctx.fillStyle = '#f5f2eb';
-  ctx.font = '600 54px "Cormorant Garamond", Georgia, serif';
+  ctx.fillStyle = '#f4efe6';
+  ctx.font = '600 54px "Fraunces", "Cormorant Garamond", Georgia, serif';
   ctx.fillText(sign.text.slice(0, 34), 74, 118);
 
   if (sign.subtext) {
-    ctx.fillStyle = 'rgba(220, 216, 208, 0.78)';
-    ctx.font = '500 26px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(218, 210, 198, 0.78)';
+    ctx.font = '500 25px "JetBrains Mono", monospace';
     ctx.fillText(sign.subtext.slice(0, 56), 74, 178);
   }
 
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Monarch / Drift Hall floating serif typography header (no heavy box). */
+function createFloatingSerifTexture(text: string, subtext: string | undefined, isDream: boolean): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 220;
+  const ctx = canvas.getContext('2d')!;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '600 76px "Fraunces", "Cormorant Garamond", Georgia, serif';
+  ctx.fillStyle = isDream ? '#e7d4ff' : '#f4efe6';
+  ctx.fillText(text.slice(0, 36), 512, subtext ? 88 : 110);
+  if (subtext) {
+    ctx.font = '500 26px "JetBrains Mono", monospace';
+    ctx.fillStyle = isDream ? 'rgba(195, 235, 230, 0.78)' : 'rgba(215, 181, 109, 0.85)';
+    ctx.fillText(subtext.slice(0, 56), 512, 158);
+  }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -109,14 +182,14 @@ function createPlayBadgeTexture(): THREE.CanvasTexture {
   c.width = 128;
   c.height = 128;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = 'rgba(10, 12, 18, 0.78)';
+  ctx.fillStyle = 'rgba(14, 12, 10, 0.78)';
   ctx.beginPath();
   ctx.arc(64, 64, 54, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(245, 198, 118, 0.9)';
+  ctx.strokeStyle = 'rgba(215, 181, 109, 0.92)';
   ctx.lineWidth = 5;
   ctx.stroke();
-  ctx.fillStyle = '#f5f2eb';
+  ctx.fillStyle = '#f4efe6';
   ctx.beginPath();
   ctx.moveTo(50, 40);
   ctx.lineTo(50, 88);
@@ -154,7 +227,6 @@ function createArchShapeGeometry(width: number, height: number): THREE.ShapeGeom
   shape.lineTo(r, 0);
   shape.closePath();
   const geo = new THREE.ShapeGeometry(shape, 28);
-  // Normalize UVs to 0..1 across the arch bounding box so cover photos map cleanly
   const pos = geo.attributes.position;
   const uv = geo.attributes.uv;
   for (let i = 0; i < pos.count; i++) {
@@ -164,6 +236,23 @@ function createArchShapeGeometry(width: number, height: number): THREE.ShapeGeom
   }
   uv.needsUpdate = true;
   return geo;
+}
+
+function resolveBlockCollisions(pos: THREE.Vector3, solidBlocks: Block3D[], radius = 0.32): void {
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < solidBlocks.length; i++) {
+      const b = solidBlocks[i];
+      const hx = b.size[0] * 0.5 + radius;
+      const hz = b.size[2] * 0.5 + radius;
+      const dx = pos.x - b.position[0];
+      const dz = pos.z - b.position[2];
+      if (Math.abs(dx) >= hx || Math.abs(dz) >= hz) continue;
+      const pushX = hx - Math.abs(dx);
+      const pushZ = hz - Math.abs(dz);
+      if (pushX < pushZ) pos.x += Math.sign(dx || 1) * pushX;
+      else pos.z += Math.sign(dz || 1) * pushZ;
+    }
+  }
 }
 
 function resolveWallCollisions(pos: THREE.Vector3, walls: WallSegment3D[], playerRadius = 0.3): void {
@@ -252,8 +341,11 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
   const lastSpawnKeyRef = useRef<string>('');
   const playerStateRef = useRef({
     position: new THREE.Vector3(...layout.spawnPosition),
+    velocity: new THREE.Vector3(),
     yaw: 0,
     pitch: 0,
+    bobPhase: 0,
+    bobAmp: 0,
     flyFlight: null as {
       fromPos: THREE.Vector3;
       toPos: THREE.Vector3;
@@ -267,7 +359,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     } | null,
   });
 
-  // Smooth fly-to arc when teleporting from Search / Minimap / Room Jumper / Scrubber
+  // Smooth fly-to arc when teleporting from Search / Filmstrip / Minimap / Room Jumper
   useEffect(() => {
     if (!teleportTarget) return;
     const pState = playerStateRef.current;
@@ -280,7 +372,8 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     const toPitch = Math.max(-1.2, Math.min(1.2, Math.atan2(dy, Math.max(0.01, horizDist))));
     const dist = pState.position.distanceTo(toPos);
 
-    if (dist < 1.2) {
+    pState.velocity.set(0, 0, 0);
+    if (dist < 1.0) {
       pState.position.copy(toPos);
       pState.yaw = toYaw;
       pState.pitch = toPitch;
@@ -288,10 +381,10 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       return;
     }
 
-    // Shortest angular delta
     let yawDiff = ((toYaw - pState.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
     if (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
 
+    const walk = isWalkWorld(worldId, spaceClusterMode);
     pState.flyFlight = {
       fromPos: pState.position.clone(),
       toPos,
@@ -299,11 +392,11 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       toYaw: pState.yaw + yawDiff,
       fromPitch: pState.pitch,
       toPitch,
-      arcHeight: Math.min(14, dist * 0.16),
+      arcHeight: walk ? 0 : Math.min(12, dist * 0.14),
       elapsed: 0,
-      duration: Math.max(0.5, Math.min(1.75, dist / 45)),
+      duration: Math.max(0.45, Math.min(1.4, dist / 42)),
     };
-  }, [teleportTarget]);
+  }, [teleportTarget, worldId, spaceClusterMode]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -317,163 +410,444 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     const isTown = worldId === 'timeline';
     const isMaze = worldId === 'maze';
     const isDoorways = worldId === 'doorways';
+    const isTunnel = worldId === 'tunnel';
+    const isRunway = worldId === 'runway';
+    const isDream = settingsRef.current.lookMode === 'dream';
+    const palette = isDream ? PALETTE_DREAM : PALETTE_NATURAL;
 
-    scene.background = new THREE.Color(
-      isSpace ? '#04050a' : isTown ? '#0b0f17' : '#090b10'
+    const bgColor = new THREE.Color(
+      isSpace && !isDream ? '#07080d' : palette.bg
     );
-    scene.fog = new THREE.FogExp2(
-      isSpace ? '#04050a' : isTown ? '#0b0f17' : '#090b10',
-      isSpace ? 0.0065 : isTown ? 0.011 : isDoorways ? 0.011 : 0.014
-    );
+    scene.background = bgColor;
+    const fogMult =
+      isMaze && mazeSubMode === 'labyrinth'
+        ? 1.35
+        : isSpace || isTunnel
+        ? 0.65
+        : 1.0;
+    const fog = new THREE.FogExp2(bgColor, (settingsRef.current.fogDensity || 0.012) * fogMult);
+    scene.fog = fog;
 
     const camera = new THREE.PerspectiveCamera(
       settingsRef.current.fov || 68,
       width / height,
-      0.1,
-      450
+      0.08,
+      650
     );
     const audioListener = new THREE.AudioListener();
     camera.add(audioListener);
+    scene.add(camera);
     cameraRef.current = camera;
 
-    // Only reset player to spawn when switching worlds/modes/doorway halls — never on favorite/frame edits
+    // Only reset player to spawn when switching worlds/modes/doorway halls
     const spawnKey = `${worldId}|${mazeSubMode}|${spaceClusterMode}|${layout.spawnKey || ''}`;
     const pState = playerStateRef.current;
     if (lastSpawnKeyRef.current !== spawnKey) {
       lastSpawnKeyRef.current = spawnKey;
       pState.position.set(...layout.spawnPosition);
-      const sdx = layout.spawnLookAt[0] - layout.spawnPosition[0];
-      const sdz = layout.spawnLookAt[2] - layout.spawnPosition[2];
-      pState.yaw = Math.atan2(-sdx, -sdz);
+      pState.velocity.set(0, 0, 0);
+      if (typeof layout.spawnYaw === 'number') {
+        pState.yaw = layout.spawnYaw;
+      } else {
+        const sdx = layout.spawnLookAt[0] - layout.spawnPosition[0];
+        const sdz = layout.spawnLookAt[2] - layout.spawnPosition[2];
+        pState.yaw = Math.atan2(-sdx, -sdz);
+      }
       pState.pitch = 0;
       pState.flyFlight = null;
     }
 
+    const shadowsOn = layout.placements.length > 0 && layout.placements.length <= 160;
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(pixelRatio);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = isDream ? 1.02 : 1.08;
+    renderer.shadowMap.enabled = shadowsOn;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    sharedTextureStreamer.setMaxAnisotropy(renderer.capabilities.getMaxAnisotropy());
+
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Post-processing bloom composer (used when settings.cinematicBloom is on)
+    // Post-processing: Calibrated Bloom + Monarch's Dreamy Chromatic Vignette & Film Grain ShaderPass
     const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(pixelRatio);
     composer.addPass(new RenderPass(scene, camera));
     const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(width, height),
-      0.42,
-      0.5,
-      0.86
+      new THREE.Vector2(Math.round(width * 0.5), Math.round(height * 0.5)),
+      isDream ? 0.28 : 0.16,
+      0.55,
+      0.91
     );
     composer.addPass(bloomPass);
+
+    const gradePass = new ShaderPass({
+      uniforms: {
+        tDiffuse: { value: null },
+        time: { value: 0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform float time;
+        varying vec2 vUv;
+        void main() {
+          vec2 p = vUv - 0.5;
+          float edge = smoothstep(0.2, 0.9, length(p));
+          float fringe = 0.00035 * edge;
+          vec4 color;
+          color.r = texture2D(tDiffuse, vUv + vec2(fringe, 0.0)).r;
+          color.g = texture2D(tDiffuse, vUv).g;
+          color.b = texture2D(tDiffuse, vUv - vec2(fringe, fringe * 0.4)).b;
+          color.a = 1.0;
+          float vignette = smoothstep(1.08, 0.42, length(p));
+          color.rgb *= mix(0.84, 1.0, vignette);
+          float grain = fract(sin(dot(vUv + fract(time * 0.013), vec2(12.9898, 78.233))) * 43758.5453);
+          color.rgb += (grain - 0.5) * 0.009;
+          gl_FragColor = color;
+        }
+      `,
+    });
+    gradePass.enabled = isDream;
+    composer.addPass(gradePass);
     composer.addPass(new OutputPass());
 
-    // Base ambient & hemisphere lighting
+    // Hemisphere + Shadow-casting Key Light + Camera-mounted Flashlight (for Carved Labyrinth)
+    const isCarvedLabyrinth = isMaze && mazeSubMode === 'labyrinth';
     const hemiLight = new THREE.HemisphereLight(
-      isSpace ? '#8ab4f8' : isTown ? '#d8e4ff' : '#f5efe6',
-      isSpace ? '#090b14' : '#181a22',
-      isSpace ? 0.9 : 1.05
+      isDream ? '#cbb6ff' : '#fff6ea',
+      isDream ? '#122c34' : '#4a4036',
+      isCarvedLabyrinth ? 0.65 : 0.95
     );
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight('#fff6e8', isSpace ? 0.5 : 0.85);
-    dirLight.position.set(25, 48, 32);
-    scene.add(dirLight);
+    const keyLight = new THREE.DirectionalLight(
+      isDream ? '#8ef0e4' : '#fff8f0',
+      isCarvedLabyrinth ? 0.5 : 1.15
+    );
+    keyLight.position.set(7, 14, 5);
+    keyLight.castShadow = shadowsOn;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 48;
+    keyLight.shadow.camera.left = -16;
+    keyLight.shadow.camera.right = 16;
+    keyLight.shadow.camera.top = 16;
+    keyLight.shadow.camera.bottom = -16;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.04;
+    scene.add(keyLight);
+    scene.add(keyLight.target);
+
+    // Camera-mounted Flashlight + Volumetric Beam Cone (active in Carved Labyrinth Maze)
+    const flashlight = new THREE.SpotLight(
+      isDream ? '#d7c6ff' : '#fff4e5',
+      isCarvedLabyrinth ? 6.5 : 0,
+      22,
+      0.48,
+      0.58,
+      1.1
+    );
+    flashlight.position.set(0, -0.05, 0.15);
+    flashlight.target.position.set(0, -0.12, -1);
+    camera.add(flashlight);
+    camera.add(flashlight.target);
 
     const disposableGeometries: THREE.BufferGeometry[] = [];
     const disposableMaterials: THREE.Material[] = [];
     const disposableTextures: THREE.Texture[] = [];
+    const disposableCleanup: Array<() => void> = [];
+
+    const beamGeo = new THREE.CylinderGeometry(0.06, 1.35, 7.8, 18, 1, true);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: isDream ? '#7ef0e2' : '#ffeacc',
+      transparent: true,
+      opacity: 0.032,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+    });
+    disposableGeometries.push(beamGeo);
+    disposableMaterials.push(beamMat);
+    const beamMesh = new THREE.Mesh(beamGeo, beamMat);
+    beamMesh.rotation.x = Math.PI / 2;
+    beamMesh.position.z = -3.9;
+    beamMesh.visible = isCarvedLabyrinth;
+    beamMesh.raycast = () => undefined;
+    camera.add(beamMesh);
 
     const playBadgeTex = createPlayBadgeTexture();
     const softGlowTex = createSoftGlowTexture();
     disposableTextures.push(playBadgeTex, softGlowTex);
 
-    // 1. World Environment Geometry (Floor, Paths, Lanterns, Starfield, Nebula Clouds)
-    if (!isSpace) {
+    // Floating Atmospheric Dust Motes (Monarch-style particle field around the player)
+    const dustCount = 340;
+    const dustOrigin = new Float32Array(dustCount * 3);
+    const dustColors = new Float32Array(dustCount * 3);
+    for (let i = 0; i < dustCount; i++) {
+      dustOrigin[i * 3] = (Math.random() - 0.5) * 24;
+      dustOrigin[i * 3 + 1] = (Math.random() - 0.2) * 6.5;
+      dustOrigin[i * 3 + 2] = (Math.random() - 0.5) * 24;
+      const warm = i % 2 === 0;
+      dustColors[i * 3] = isDream ? (warm ? 0.45 : 0.88) : 0.92;
+      dustColors[i * 3 + 1] = isDream ? (warm ? 0.95 : 0.55) : 0.82;
+      dustColors[i * 3 + 2] = isDream ? 0.95 : 0.65;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(dustCount * 3), 3));
+    dustGeo.setAttribute('color', new THREE.Float32BufferAttribute(dustColors, 3));
+    const dustMat = new THREE.PointsMaterial({
+      size: 0.045,
+      transparent: true,
+      opacity: isDream ? 0.48 : 0.22,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexColors: true,
+    });
+    disposableGeometries.push(dustGeo);
+    disposableMaterials.push(dustMat);
+    const dustPoints = new THREE.Points(dustGeo, dustMat);
+    dustPoints.frustumCulled = false;
+    scene.add(dustPoints);
+
+    // Orbiting Dream Rings for Flight Worlds (Tunnel, Space, Runway in Dream mode)
+    const dreamAnchor = new THREE.Group();
+    scene.add(dreamAnchor);
+    const dreamPieces: { mesh: THREE.Mesh; spin: number }[] = [];
+    const showDreamRings = isDream && (isSpace || isTunnel || isRunway);
+    if (showDreamRings) {
+      const specs = [
+        { radius: 11, tube: 0.028, tilt: [0.9, 0.25, 0.4], spin: 0.16, color: '#5ee0d0' },
+        { radius: 7.2, tube: 0.018, tilt: [0.25, 1.15, 0.55], spin: -0.24, color: '#c48eff' },
+        { radius: 15.5, tube: 0.04, tilt: [1.35, 0.15, 0.7], spin: 0.07, color: '#6ea8ff' },
+      ];
+      for (const sp of specs) {
+        const g = new THREE.TorusGeometry(sp.radius, sp.tube, 10, 72);
+        const m = new THREE.MeshBasicMaterial({
+          color: sp.color,
+          transparent: true,
+          opacity: 0.24,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+        });
+        disposableGeometries.push(g);
+        disposableMaterials.push(m);
+        const mesh = new THREE.Mesh(g, m);
+        mesh.rotation.set(sp.tilt[0], sp.tilt[1], sp.tilt[2]);
+        mesh.raycast = () => undefined;
+        dreamAnchor.add(mesh);
+        dreamPieces.push({ mesh, spin: sp.spin });
+      }
+    }
+
+    // 1. InstancedMesh Architectural Blocks (Enfilade Rooms, Ceilings, Door Lintels, Carved DFS Maze, Runway)
+    const solidBlocks: Block3D[] = [];
+    if (layout.blocks && layout.blocks.length > 0) {
+      const blockGroups = new Map<string, Block3D[]>();
+      for (const b of layout.blocks) {
+        if (b.solid) solidBlocks.push(b);
+        const key = `${b.size.map((n) => n.toFixed(3)).join('x')}|${b.color}`;
+        const list = blockGroups.get(key) || [];
+        list.push(b);
+        blockGroups.set(key, list);
+      }
+
+      const makeBlockMaterial = (kind: BlockColorKind): THREE.Material => {
+        if (kind === 'path') {
+          return new THREE.MeshBasicMaterial({
+            color: palette.path,
+          });
+        }
+        if (kind === 'floor') {
+          return new THREE.MeshStandardMaterial({
+            color: palette.floor,
+            roughness: 0.42,
+            metalness: 0.14,
+          });
+        }
+        if (kind === 'ceiling') {
+          return new THREE.MeshStandardMaterial({
+            color: palette.ceiling,
+            roughness: 0.75,
+            metalness: 0.05,
+          });
+        }
+        return new THREE.MeshStandardMaterial({
+          color: palette.wall,
+          roughness: 0.68,
+          metalness: 0.08,
+        });
+      };
+
+      const dummy = new THREE.Object3D();
+      for (const list of blockGroups.values()) {
+        const sample = list[0];
+        const geo = new THREE.BoxGeometry(sample.size[0], sample.size[1], sample.size[2]);
+        const mat = makeBlockMaterial(sample.color);
+        disposableGeometries.push(geo);
+        disposableMaterials.push(mat);
+
+        const inst = new THREE.InstancedMesh(geo, mat, list.length);
+        inst.frustumCulled = false;
+        inst.castShadow = shadowsOn && sample.color === 'wall';
+        inst.receiveShadow = shadowsOn && sample.color !== 'path';
+        list.forEach((b, idx) => {
+          dummy.position.set(b.position[0], b.position[1], b.position[2]);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          inst.setMatrixAt(idx, dummy.matrix);
+        });
+        inst.instanceMatrix.needsUpdate = true;
+        scene.add(inst);
+        disposableCleanup.push(() => inst.dispose());
+      }
+    }
+
+    // 1b. Timeline Town Outdoor Ground, Promenade & Lanterns (when worldId === 'timeline')
+    if (isTown) {
       const floorGeo = new THREE.PlaneGeometry(420, 420);
-      disposableGeometries.push(floorGeo);
       const floorMat = new THREE.MeshStandardMaterial({
-        color: isTown ? '#111816' : '#101218',
-        roughness: isTown ? 0.82 : 0.32,
-        metalness: isTown ? 0.08 : 0.22,
+        color: isDream ? '#110e1c' : '#181614',
+        roughness: 0.82,
+        metalness: 0.08,
       });
+      disposableGeometries.push(floorGeo);
       disposableMaterials.push(floorMat);
       const floorMesh = new THREE.Mesh(floorGeo, floorMat);
       floorMesh.rotation.x = -Math.PI / 2;
-      floorMesh.position.y = 0;
       scene.add(floorMesh);
 
-      if (isTown) {
-        const pathGeo = new THREE.PlaneGeometry(9.5, 320);
-        disposableGeometries.push(pathGeo);
-        const pathMat = new THREE.MeshStandardMaterial({
-          color: '#1d212b',
-          roughness: 0.45,
-          metalness: 0.18,
-        });
-        disposableMaterials.push(pathMat);
-        const pathMesh = new THREE.Mesh(pathGeo, pathMat);
-        pathMesh.rotation.x = -Math.PI / 2;
-        pathMesh.position.set(0, 0.02, -80);
-        scene.add(pathMesh);
+      const pathGeo = new THREE.PlaneGeometry(9.5, 320);
+      const pathMat = new THREE.MeshStandardMaterial({
+        color: isDream ? '#231c38' : '#2a2622',
+        roughness: 0.45,
+        metalness: 0.16,
+      });
+      disposableGeometries.push(pathGeo);
+      disposableMaterials.push(pathMat);
+      const pathMesh = new THREE.Mesh(pathGeo, pathMat);
+      pathMesh.rotation.x = -Math.PI / 2;
+      pathMesh.position.set(0, 0.02, -80);
+      scene.add(pathMesh);
 
-        // Warm promenade lanterns along the central avenue
-        const postGeo = new THREE.CylinderGeometry(0.06, 0.08, 2.7, 10);
-        const orbGeo = new THREE.SphereGeometry(0.18, 12, 12);
-        const postMat = new THREE.MeshStandardMaterial({ color: '#1b1e26', metalness: 0.6, roughness: 0.4 });
-        const orbMat = new THREE.MeshBasicMaterial({ color: '#ffcf86' });
-        disposableGeometries.push(postGeo, orbGeo);
-        disposableMaterials.push(postMat, orbMat);
-        for (let lz = 0; lz >= -150; lz -= 16) {
-          for (const lx of [-4.4, 4.4]) {
-            const post = new THREE.Mesh(postGeo, postMat);
-            post.position.set(lx, 1.35, lz);
-            scene.add(post);
-            const orb = new THREE.Mesh(orbGeo, orbMat);
-            orb.position.set(lx, 2.8, lz);
-            scene.add(orb);
-          }
+      const postGeo = new THREE.CylinderGeometry(0.06, 0.08, 2.7, 10);
+      const orbGeo = new THREE.SphereGeometry(0.18, 12, 12);
+      const postMat = new THREE.MeshStandardMaterial({ color: '#24201c', metalness: 0.5, roughness: 0.4 });
+      const orbMat = new THREE.MeshBasicMaterial({ color: isDream ? '#7ef0e2' : '#ffcf86' });
+      disposableGeometries.push(postGeo, orbGeo);
+      disposableMaterials.push(postMat, orbMat);
+      for (let lz = 0; lz >= -150; lz -= 16) {
+        for (const lx of [-4.4, 4.4]) {
+          const post = new THREE.Mesh(postGeo, postMat);
+          post.position.set(lx, 1.35, lz);
+          scene.add(post);
+          const orb = new THREE.Mesh(orbGeo, orbMat);
+          orb.position.set(lx, 2.8, lz);
+          scene.add(orb);
         }
+      }
 
-        for (const room of layout.rooms) {
-          if (room.id.startsWith('year-house-')) {
-            const rw = room.bounds.maxX - room.bounds.minX;
-            const rz = room.bounds.maxZ - room.bounds.minZ;
-            const hFloorGeo = new THREE.PlaneGeometry(rw, rz);
-            disposableGeometries.push(hFloorGeo);
-            const hFloorMat = new THREE.MeshStandardMaterial({
-              color: '#191c24',
-              roughness: 0.35,
-              metalness: 0.2,
-            });
-            disposableMaterials.push(hFloorMat);
-            const hFloor = new THREE.Mesh(hFloorGeo, hFloorMat);
-            hFloor.rotation.x = -Math.PI / 2;
-            hFloor.position.set(
-              (room.bounds.minX + room.bounds.maxX) * 0.5,
-              0.03,
-              (room.bounds.minZ + room.bounds.maxZ) * 0.5
-            );
-            scene.add(hFloor);
-          }
+      // Build Timeline Town house walls (which are non-instanced segments)
+      for (const w of layout.walls) {
+        const dx = w.end[0] - w.start[0];
+        const dz = w.end[1] - w.start[1];
+        const length = Math.sqrt(dx * dx + dz * dz);
+        if (length < 0.05) continue;
+        const cx = (w.start[0] + w.end[0]) * 0.5;
+        const cz = (w.start[1] + w.end[1]) * 0.5;
+        const angle = Math.atan2(dz, dx);
+
+        const wallGeo = new THREE.BoxGeometry(length, w.height, w.thickness);
+        const wallMat = new THREE.MeshStandardMaterial({
+          color: palette.wall,
+          roughness: 0.68,
+          metalness: 0.1,
+        });
+        disposableGeometries.push(wallGeo);
+        disposableMaterials.push(wallMat);
+
+        const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+        wallMesh.position.set(cx, (w.baseY || 0) + w.height * 0.5, cz);
+        wallMesh.rotation.y = -angle;
+        scene.add(wallMesh);
+
+        if (w.accentHex) {
+          const trimGeo = new THREE.BoxGeometry(length, 0.06, w.thickness + 0.04);
+          const trimMat = new THREE.MeshBasicMaterial({
+            color: settingsRef.current.dynamicRoomLighting ? w.accentHex : '#d7b56d',
+          });
+          disposableGeometries.push(trimGeo);
+          disposableMaterials.push(trimMat);
+          const topTrim = new THREE.Mesh(trimGeo, trimMat);
+          topTrim.position.set(cx, (w.baseY || 0) + w.height - 0.04, cz);
+          topTrim.rotation.y = -angle;
+          scene.add(topTrim);
         }
       }
     }
 
-    // Starfield + Volumetric Nebula Clouds for Space (and night sky above Timeline Town)
-    if (isSpace || isTown) {
-      const starCount = isSpace ? 2600 : 1200;
+    // 1c. Vortex Tunnel Glowing Guide Rings & Helix Spiral Central Spine (Monarch dressing)
+    const pulseMeshes: THREE.Mesh[] = [];
+    if (isTunnel && layout.tunnelRingsZ && layout.tunnelRingsZ.length > 0) {
+      const ringGeo = new THREE.TorusGeometry(5.15, 0.032, 10, 64);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: isDream ? '#7ef0e2' : '#c8bba8',
+      });
+      disposableGeometries.push(ringGeo);
+      disposableMaterials.push(ringMat);
+      const span = layout.loop?.span ?? 0;
+      for (const z of layout.tunnelRingsZ) {
+        for (const extra of span ? [0, -span] : [0]) {
+          const ring = new THREE.Mesh(ringGeo, ringMat);
+          ring.position.set(0, 0, z + extra);
+          scene.add(ring);
+        }
+      }
+    }
+
+    if (layout.hasSpiralSpine && layout.placements.length > 0) {
+      let minZ = 0;
+      for (const pl of layout.placements) {
+        minZ = Math.min(minZ, pl.position[2]);
+      }
+      const spineLen = Math.max(4, Math.abs(minZ) + 2);
+      const spineGeo = new THREE.CylinderGeometry(0.035, 0.035, spineLen, 10);
+      const spineMat = new THREE.MeshBasicMaterial({
+        color: isDream ? '#b88cff' : '#c8bba8',
+      });
+      disposableGeometries.push(spineGeo);
+      disposableMaterials.push(spineMat);
+      const spine = new THREE.Mesh(spineGeo, spineMat);
+      spine.rotation.x = Math.PI / 2;
+      spine.position.set(0, 1.65, minZ / 2);
+      scene.add(spine);
+      pulseMeshes.push(spine);
+    }
+
+    // 1d. Starfield + Soft Nebula Clouds for Space, Tunnel, and Night Sky above Timeline Town
+    if (isSpace || isTown || isTunnel || (isDream && isRunway)) {
+      const starCount = isSpace || isTunnel ? 2200 : 1100;
       const starPositions = new Float32Array(starCount * 3);
       const starColors = new Float32Array(starCount * 3);
       const cTmp = new THREE.Color();
 
       for (let i = 0; i < starCount; i++) {
-        const r = 70 + Math.random() * 160;
+        const r = 65 + Math.random() * 150;
         const theta = Math.random() * Math.PI * 2;
         const phi = isTown
           ? Math.random() * (Math.PI * 0.46)
@@ -484,7 +858,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           : r * Math.cos(phi);
         starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
 
-        cTmp.setHSL((i * 0.13) % 1, 0.55, 0.78 + Math.random() * 0.22);
+        cTmp.setHSL((i * 0.13) % 1, isDream ? 0.55 : 0.25, 0.8 + Math.random() * 0.2);
         starColors[i * 3] = cTmp.r;
         starColors[i * 3 + 1] = cTmp.g;
         starColors[i * 3 + 2] = cTmp.b;
@@ -496,167 +870,129 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       disposableGeometries.push(starGeo);
 
       const starMat = new THREE.PointsMaterial({
-        size: isSpace ? 0.55 : 0.45,
+        size: isSpace ? 0.52 : 0.42,
         vertexColors: true,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.85,
+        fog: false,
       });
       disposableMaterials.push(starMat);
       scene.add(new THREE.Points(starGeo, starMat));
 
-      if (isSpace) {
-        // Soft additive nebula clouds tinted by the library's own colors
+      if (isSpace && layout.placements.length > 0) {
         const samplePlacements = layout.placements;
-        const nebulaCount = Math.min(18, Math.max(6, samplePlacements.length));
+        const nebulaCount = Math.min(14, Math.max(5, samplePlacements.length));
         for (let n = 0; n < nebulaCount; n++) {
-          const pl = samplePlacements[(n * 11) % Math.max(1, samplePlacements.length)];
-          const hex = pl?.accentColor || '#5e87eb';
+          const pl = samplePlacements[(n * 11) % samplePlacements.length];
+          const hex = pl?.accentColor || '#d7b56d';
           const spMat = new THREE.SpriteMaterial({
             map: softGlowTex,
             color: hex,
             transparent: true,
-            opacity: 0.16,
+            opacity: 0.13,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
           });
           disposableMaterials.push(spMat);
           const sprite = new THREE.Sprite(spMat);
-          if (pl) {
-            sprite.position.set(
-              pl.position[0] * 1.15,
-              pl.position[1] + (n % 2 === 0 ? 4 : -4),
-              pl.position[2] * 1.15
-            );
-          } else {
-            sprite.position.set(Math.sin(n) * 35, (n - 8) * 3, Math.cos(n) * 35);
-          }
-          sprite.scale.setScalar(26 + (n % 5) * 7);
+          sprite.position.set(
+            pl.position[0] * 1.15,
+            pl.position[1] + (n % 2 === 0 ? 4 : -4),
+            pl.position[2] * 1.15
+          );
+          sprite.scale.setScalar(24 + (n % 5) * 6);
           scene.add(sprite);
         }
       }
-
-      if (isSpace && spaceClusterMode === 'color-vibe') {
-        for (const radius of [20, 34, 48]) {
-          const ringGeo = new THREE.RingGeometry(radius - 0.08, radius + 0.08, 96);
-          disposableGeometries.push(ringGeo);
-          const ringMat = new THREE.MeshBasicMaterial({
-            color: '#d4a359',
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.16,
-          });
-          disposableMaterials.push(ringMat);
-          const ring = new THREE.Mesh(ringGeo, ringMat);
-          ring.rotation.x = -Math.PI / 2;
-          ring.position.y = 3;
-          scene.add(ring);
-        }
-      }
     }
 
-    // 2. Build Architectural Walls & Dynamic Cove Accent Strips
-    for (const w of layout.walls) {
-      const dx = w.end[0] - w.start[0];
-      const dz = w.end[1] - w.start[1];
-      const length = Math.sqrt(dx * dx + dz * dz);
-      if (length < 0.05) continue;
-
-      const cx = (w.start[0] + w.end[0]) * 0.5;
-      const cz = (w.start[1] + w.end[1]) * 0.5;
-      const angle = Math.atan2(dz, dx);
-
-      const wallGeo = new THREE.BoxGeometry(length, w.height, w.thickness);
-      disposableGeometries.push(wallGeo);
-      const wallMat = new THREE.MeshStandardMaterial({
-        color: w.colorHex,
-        roughness: 0.65,
-        metalness: 0.12,
+    // 2. Dynamic Room Accent Point Lights
+    if (!isCarvedLabyrinth) {
+      layout.rooms.slice(0, 16).forEach((room) => {
+        const rx = (room.bounds.minX + room.bounds.maxX) * 0.5;
+        const rz = (room.bounds.minZ + room.bounds.maxZ) * 0.5;
+        const ry = (room.bounds.centerY || 0) + 3.6;
+        const pLight = new THREE.PointLight(
+          settingsRef.current.dynamicRoomLighting ? room.accentHex : '#fff2dc',
+          isSpace ? 1.5 : 1.1,
+          22,
+          1.4
+        );
+        pLight.position.set(rx, ry, rz);
+        scene.add(pLight);
       });
-      disposableMaterials.push(wallMat);
+    }
 
-      const wallMesh = new THREE.Mesh(wallGeo, wallMat);
-      wallMesh.position.set(cx, (w.baseY || 0) + w.height * 0.5, cz);
-      wallMesh.rotation.y = -angle;
-      scene.add(wallMesh);
-
-      if (w.accentHex) {
-        const trimGeo = new THREE.BoxGeometry(length, 0.06, w.thickness + 0.04);
-        disposableGeometries.push(trimGeo);
-        const trimMat = new THREE.MeshBasicMaterial({
-          color: settingsRef.current.dynamicRoomLighting ? w.accentHex : '#d4a359',
+    // 3. 3D Signs & Floating Fraunces Serif Headers
+    const signMeshes: { obj: THREE.Object3D; isSpaceSign: boolean }[] = [];
+    for (const sign of layout.signs) {
+      if (sign.isFloatingSerif) {
+        const tex = createFloatingSerifTexture(sign.text, sign.subtext, isDream);
+        disposableTextures.push(tex);
+        const sMat = new THREE.SpriteMaterial({
+          map: tex,
+          transparent: true,
+          depthWrite: false,
         });
-        disposableMaterials.push(trimMat);
-        const topTrim = new THREE.Mesh(trimGeo, trimMat);
-        topTrim.position.set(cx, (w.baseY || 0) + w.height - 0.04, cz);
-        topTrim.rotation.y = -angle;
-        scene.add(topTrim);
+        disposableMaterials.push(sMat);
+        const sprite = new THREE.Sprite(sMat);
+        sprite.position.set(...sign.position);
+        const w = Math.max(2.6, Math.min(7.2, 1.8 + sign.text.length * 0.21)) * sign.scale;
+        sprite.scale.set(w, 1.05 * sign.scale, 1);
+        scene.add(sprite);
+        signMeshes.push({ obj: sprite, isSpaceSign: false });
+      } else {
+        const tex = createSignTexture(sign);
+        disposableTextures.push(tex);
+        const sGeo = new THREE.PlaneGeometry(4.2 * sign.scale, 1.05 * sign.scale);
+        disposableGeometries.push(sGeo);
+        const sMat = new THREE.MeshBasicMaterial({
+          map: tex,
+          transparent: true,
+          side: THREE.DoubleSide,
+        });
+        disposableMaterials.push(sMat);
+        const sMesh = new THREE.Mesh(sGeo, sMat);
+        sMesh.position.set(...sign.position);
+        sMesh.rotation.y = sign.rotationY;
+        scene.add(sMesh);
+        signMeshes.push({ obj: sMesh, isSpaceSign: isSpace });
       }
     }
 
-    // 3. Dynamic Room Accent Point Lights
-    layout.rooms.slice(0, 18).forEach((room) => {
-      const rx = (room.bounds.minX + room.bounds.maxX) * 0.5;
-      const rz = (room.bounds.minZ + room.bounds.maxZ) * 0.5;
-      const ry = (room.bounds.centerY || 0) + 3.8;
-      const pLight = new THREE.PointLight(
-        settingsRef.current.dynamicRoomLighting ? room.accentHex : '#fff2dc',
-        isSpace ? 1.8 : 1.35,
-        24,
-        1.4
-      );
-      pLight.position.set(rx, ry, rz);
-      scene.add(pLight);
-    });
+    const interactableMeshes: THREE.Object3D[] = [];
 
-    // 4. 3D Architectural Signs
-    const signMeshes: { mesh: THREE.Mesh; isSpaceSign: boolean }[] = [];
-    for (const sign of layout.signs) {
-      const tex = createSignTexture(sign);
-      disposableTextures.push(tex);
-      const sGeo = new THREE.PlaneGeometry(4.4 * sign.scale, 1.1 * sign.scale);
-      disposableGeometries.push(sGeo);
-      const sMat = new THREE.MeshBasicMaterial({
-        map: tex,
+    // 4. Optional "On This Day" Portal (Timeline Town Square)
+    let portalRing: THREE.Mesh | null = null;
+    let portalDisc: THREE.Mesh | null = null;
+    if (layout.onThisDayPortal) {
+      const portalGroup = new THREE.Group();
+      portalGroup.position.set(...layout.onThisDayPortal.position);
+      const torusGeo = new THREE.TorusGeometry(2.0, 0.06, 20, 72);
+      const torusMat = new THREE.MeshBasicMaterial({ color: '#d7b56d' });
+      const innerDiscGeo = new THREE.CircleGeometry(1.92, 48);
+      const innerDiscMat = new THREE.MeshBasicMaterial({
+        color: '#d7b56d',
         transparent: true,
+        opacity: 0.12,
         side: THREE.DoubleSide,
       });
-      disposableMaterials.push(sMat);
-      const sMesh = new THREE.Mesh(sGeo, sMat);
-      sMesh.position.set(...sign.position);
-      sMesh.rotation.y = sign.rotationY;
-      scene.add(sMesh);
-      signMeshes.push({ mesh: sMesh, isSpaceSign: isSpace });
+      disposableGeometries.push(torusGeo, innerDiscGeo);
+      disposableMaterials.push(torusMat, innerDiscMat);
+
+      portalRing = new THREE.Mesh(torusGeo, torusMat);
+      portalRing.position.y = 2.15;
+      portalGroup.add(portalRing);
+
+      portalDisc = new THREE.Mesh(innerDiscGeo, innerDiscMat);
+      portalDisc.position.y = 2.15;
+      portalDisc.userData = { isOnThisDayPortal: true };
+      portalGroup.add(portalDisc);
+      scene.add(portalGroup);
+      interactableMeshes.push(portalDisc);
     }
 
-    // 5. "On This Day" Illuminated Spawn Portal
-    const portalGroup = new THREE.Group();
-    portalGroup.position.set(...layout.onThisDayPortal.position);
-    const torusGeo = new THREE.TorusGeometry(2.1, 0.07, 20, 72);
-    disposableGeometries.push(torusGeo);
-    const torusMat = new THREE.MeshBasicMaterial({ color: '#f3be68' });
-    disposableMaterials.push(torusMat);
-    const portalRing = new THREE.Mesh(torusGeo, torusMat);
-    portalRing.position.y = 2.2;
-    portalGroup.add(portalRing);
-
-    const innerDiscGeo = new THREE.CircleGeometry(2.02, 48);
-    disposableGeometries.push(innerDiscGeo);
-    const innerDiscMat = new THREE.MeshBasicMaterial({
-      color: '#e6a94e',
-      transparent: true,
-      opacity: 0.13,
-      side: THREE.DoubleSide,
-    });
-    disposableMaterials.push(innerDiscMat);
-    const portalDisc = new THREE.Mesh(innerDiscGeo, innerDiscMat);
-    portalDisc.position.y = 2.2;
-    portalDisc.userData = { isOnThisDayPortal: true };
-    portalGroup.add(portalDisc);
-    scene.add(portalGroup);
-
-    const interactableMeshes: THREE.Object3D[] = [portalDisc];
-
-    // 5b. Doorway Portals (World 5: Folders as Doorways)
+    // 5. Doorway Portals (World 2: Doorway Halls)
     const doorwayRecords: DoorwayRecord[] = [];
     if (layout.doorways && layout.doorways.length > 0) {
       for (const dw of layout.doorways) {
@@ -676,8 +1012,8 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           color: '#221f1b',
           roughness: 0.3,
           metalness: 0.5,
-          emissive: new THREE.Color(dw.accentHex || '#d8b278'),
-          emissiveIntensity: 0.45,
+          emissive: new THREE.Color(dw.accentHex || '#d7b56d'),
+          emissiveIntensity: 0.38,
         });
         disposableMaterials.push(trimMat);
 
@@ -689,9 +1025,8 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         archRing.position.set(0, straightH, 0);
         group.add(leftPillar, rightPillar, archRing);
 
-        // Cover photo preview inside the portal arch
         const portalMat = new THREE.MeshBasicMaterial({
-          color: dw.accentHex || '#3a4258',
+          color: dw.accentHex || '#3a342c',
           side: THREE.DoubleSide,
         });
         disposableMaterials.push(portalMat);
@@ -720,7 +1055,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         group.add(portalMesh);
         interactableMeshes.push(portalMesh);
 
-        // Shimmering portal veil shader over the arch
         const swirlMat = new THREE.ShaderMaterial({
           transparent: true,
           depthWrite: false,
@@ -728,7 +1062,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           side: THREE.DoubleSide,
           uniforms: {
             uTime: { value: 0 },
-            uColor: { value: new THREE.Color(dw.accentHex || '#d8b278') },
+            uColor: { value: new THREE.Color(dw.accentHex || '#d7b56d') },
           },
           vertexShader: `
             varying vec2 vUv;
@@ -746,7 +1080,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
               float d = length(p);
               float ripple = sin(d * 20.0 - uTime * 2.6) * 0.5 + 0.5;
               float rim = smoothstep(0.18, 0.52, d);
-              float alpha = (rim * 0.42 + ripple * 0.14);
+              float alpha = (rim * 0.36 + ripple * 0.12);
               gl_FragColor = vec4(uColor, alpha);
             }
           `,
@@ -756,11 +1090,10 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         swirlMesh.position.z = 0.03;
         group.add(swirlMesh);
 
-        // Threshold floor glow
         const threshMat = new THREE.MeshBasicMaterial({
-          color: dw.accentHex || '#d8b278',
+          color: dw.accentHex || '#d7b56d',
           transparent: true,
-          opacity: 0.22,
+          opacity: 0.2,
           side: THREE.DoubleSide,
         });
         disposableMaterials.push(threshMat);
@@ -769,7 +1102,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         thresh.position.set(0, 0.025, 0.45);
         group.add(thresh);
 
-        // Sign plaque above the arch
         const signTex = createSignTexture({
           id: dw.id,
           text: dw.label,
@@ -797,27 +1129,29 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       }
     }
 
-    // 6. Build Photo Frame & Artwork Meshes for all Placements
+    // 6. Build Photo & Video Frame Meshes (with Twin Loop Clones for Infinite Vortex Tunnel)
     const photoRecords: PhotoMeshRecord[] = [];
     const sharedUnitPlane = new THREE.PlaneGeometry(1, 1);
     const sharedUnitBox = new THREE.BoxGeometry(1, 1, 1);
-    const favBadgeGeo = new THREE.CircleGeometry(0.09, 16);
+    const favBadgeGeo = new THREE.CircleGeometry(0.085, 16);
     const playBadgeGeo = new THREE.PlaneGeometry(0.42, 0.42);
     disposableGeometries.push(sharedUnitPlane, sharedUnitBox, favBadgeGeo, playBadgeGeo);
 
-    const favBadgeMat = new THREE.MeshBasicMaterial({ color: '#f5b841' });
+    const favBadgeMat = new THREE.MeshBasicMaterial({ color: '#d7b56d' });
     const playBadgeMat = new THREE.MeshBasicMaterial({
       map: playBadgeTex,
       transparent: true,
       depthWrite: false,
     });
     const progTrackMat = new THREE.MeshBasicMaterial({
-      color: '#0b0d12',
+      color: '#0e0c0a',
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.72,
     });
-    const progFillMat = new THREE.MeshBasicMaterial({ color: '#f3be68' });
+    const progFillMat = new THREE.MeshBasicMaterial({ color: '#d7b56d' });
     disposableMaterials.push(favBadgeMat, playBadgeMat, progTrackMat, progFillMat);
+
+    const loopSpan = layout.loop?.span ?? null;
 
     for (const placement of layout.placements) {
       const photo = photosByIdRef.current.get(placement.photoId);
@@ -825,46 +1159,57 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
       const group = new THREE.Group();
       group.position.set(...placement.position);
-      group.rotation.set(...placement.rotation);
+      const normalVec = placement.normal
+        ? new THREE.Vector3(...placement.normal)
+        : new THREE.Vector3(0, 0, 1).applyEuler(new THREE.Euler(...placement.rotation));
+
+      if (!placement.isBillboard && (isTunnel || (isSpace && spaceClusterMode === 'spiral'))) {
+        orientObjectByNormal(group, normalVec);
+      } else {
+        group.rotation.set(...placement.rotation);
+      }
 
       const [w, h] = placement.scale;
       const fStyle = settingsRef.current.frameStyle;
 
-      const framePad = fStyle === 'frameless' ? 0.02 : fStyle === 'classic-mat' ? 0.24 : 0.12;
+      const framePad = fStyle === 'frameless' ? 0.02 : fStyle === 'classic-mat' ? 0.22 : 0.12;
       const frameColor =
         fStyle === 'halo'
           ? placement.accentColor || photo.dominantHex
           : fStyle === 'classic-mat'
-          ? '#241d17'
-          : '#12141b';
+          ? isDream
+            ? '#382e4c'
+            : '#c6baa8'
+          : '#1c1a17';
 
       const frameMat = new THREE.MeshStandardMaterial({
         color: frameColor,
-        roughness: fStyle === 'halo' ? 0.2 : 0.45,
-        metalness: fStyle === 'obsidian' ? 0.55 : 0.2,
+        roughness: fStyle === 'halo' ? 0.25 : 0.5,
+        metalness: fStyle === 'obsidian' ? 0.5 : 0.15,
         emissive:
           fStyle === 'halo'
             ? new THREE.Color(placement.accentColor || photo.dominantHex)
             : new THREE.Color('#000000'),
-        emissiveIntensity: fStyle === 'halo' ? 0.45 : 0,
+        emissiveIntensity: fStyle === 'halo' ? 0.35 : 0,
       });
       disposableMaterials.push(frameMat);
 
       const frameMesh = new THREE.Mesh(sharedUnitBox, frameMat);
-      frameMesh.scale.set(w + framePad, h + framePad, 0.045);
-      frameMesh.position.z = -0.026;
+      frameMesh.scale.set(w + framePad, h + framePad, 0.04);
+      frameMesh.position.z = -0.024;
+      frameMesh.castShadow = shadowsOn;
       group.add(frameMesh);
 
-      const matMat = new THREE.MeshBasicMaterial({ color: '#f4f0e8' });
+      const matMat = new THREE.MeshBasicMaterial({ color: '#f4efe6' });
       disposableMaterials.push(matMat);
       const matMesh = new THREE.Mesh(sharedUnitPlane, matMat);
-      matMesh.scale.set(w + 0.16, h + 0.16, 1);
+      matMesh.scale.set(w + 0.14, h + 0.14, 1);
       matMesh.position.z = -0.002;
       matMesh.visible = fStyle === 'classic-mat';
       group.add(matMesh);
 
       const artMat = new THREE.MeshBasicMaterial({
-        color: photo.dominantHex || '#888888',
+        color: photo.dominantHex || '#3a342c',
         side: THREE.DoubleSide,
       });
       disposableMaterials.push(artMat);
@@ -872,12 +1217,13 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       const artMesh = new THREE.Mesh(sharedUnitPlane, artMat);
       artMesh.scale.set(w, h, 1);
       artMesh.position.z = 0.004;
+      artMesh.castShadow = shadowsOn;
       artMesh.userData = { photoId: photo.id, placement };
       group.add(artMesh);
       interactableMeshes.push(artMesh);
 
       const favBadge = new THREE.Mesh(favBadgeGeo, favBadgeMat);
-      favBadge.position.set(w * 0.5 - 0.12, h * 0.5 - 0.12, 0.012);
+      favBadge.position.set(w * 0.5 - 0.11, h * 0.5 - 0.11, 0.012);
       favBadge.visible = Boolean(photo.favorite);
       group.add(favBadge);
 
@@ -901,10 +1247,37 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       }
 
       scene.add(group);
+
+      // Twin loop clone for seamless Infinite Vortex Tunnel wraparound
+      let twinGroup: THREE.Group | undefined;
+      if (loopSpan) {
+        twinGroup = new THREE.Group();
+        twinGroup.position.copy(group.position);
+        twinGroup.position.z -= loopSpan;
+        twinGroup.quaternion.copy(group.quaternion);
+
+        const twinFrame = new THREE.Mesh(sharedUnitBox, frameMat);
+        twinFrame.scale.copy(frameMesh.scale);
+        twinFrame.position.copy(frameMesh.position);
+        twinGroup.add(twinFrame);
+
+        const twinArt = new THREE.Mesh(sharedUnitPlane, artMat);
+        twinArt.scale.copy(artMesh.scale);
+        twinArt.position.copy(artMesh.position);
+        twinArt.userData = { photoId: photo.id, placement };
+        twinGroup.add(twinArt);
+        interactableMeshes.push(twinArt);
+
+        scene.add(twinGroup);
+      }
+
       photoRecords.push({
         photoId: photo.id,
         placement,
+        basePosition: group.position.clone(),
+        normal: normalVec,
         group,
+        twinGroup,
         artMesh,
         artMat,
         frameMesh,
@@ -920,27 +1293,27 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       });
     }
 
-    // 7. Glowing Floor Breadcrumb Trail for the Labyrinth Maze
+    // 7. Glowing Floor Breadcrumb Trail for the Carved Labyrinth Maze
     const breadcrumbGroup = new THREE.Group();
     scene.add(breadcrumbGroup);
     const breadcrumbPositions: THREE.Vector3[] = [];
-    const crumbGeo = new THREE.RingGeometry(0.14, 0.28, 20);
+    const crumbGeo = new THREE.RingGeometry(0.12, 0.24, 20);
     const crumbMat = new THREE.MeshBasicMaterial({
-      color: '#63a4ff',
+      color: isDream ? '#5ee0d0' : '#d7b56d',
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.6,
     });
     disposableGeometries.push(crumbGeo);
     disposableMaterials.push(crumbMat);
 
-    // 8. Live Media Manager (videos, animated GIFs/WebPs, and demo reels)
+    // 8. Live Media Manager (videos & animated GIFs/WebPs)
     const liveManager = new LiveMediaManager();
     const failedLiveIds = new Set<string>();
     let lastSpatialAudio = settingsRef.current.spatialAudio;
     let lastVolume = settingsRef.current.videoVolume;
 
-    // 9. Input & Camera Controller
+    // 9. Input & Camera Controller (WASD + Q/R turn + Double-Click PointerLock + Drag-Look)
     const keysPressed = new Set<string>();
     let isDraggingLook = false;
     let dragDistance = 0;
@@ -956,6 +1329,25 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
       const code = e.code;
       keysPressed.add(code);
+
+      if (
+        [
+          'KeyW',
+          'KeyA',
+          'KeyS',
+          'KeyD',
+          'ArrowUp',
+          'ArrowDown',
+          'ArrowLeft',
+          'ArrowRight',
+          'Space',
+          'KeyC',
+          'KeyQ',
+          'KeyR',
+        ].includes(code)
+      ) {
+        pState.flyFlight = null;
+      }
 
       if (hoveredRecord) {
         const hoveredPhoto = photosByIdRef.current.get(hoveredRecord.photoId);
@@ -982,6 +1374,10 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       keysPressed.delete(e.code);
     };
 
+    const onBlur = () => {
+      keysPressed.clear();
+    };
+
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 && e.button !== 2) return;
       isDraggingLook = true;
@@ -990,6 +1386,10 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       if (audioListener.context.state === 'suspended') {
         audioListener.context.resume().catch(() => undefined);
       }
+    };
+
+    const onDoubleClick = () => {
+      renderer.domElement.requestPointerLock?.();
     };
 
     const onMouseMove = (e: MouseEvent) => {
@@ -1002,18 +1402,14 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
       if (document.pointerLockElement === renderer.domElement) {
         pState.yaw -= e.movementX * sens;
-        pState.pitch = Math.max(
-          -1.35,
-          Math.min(1.35, pState.pitch - e.movementY * sens)
-        );
+        pState.pitch = Math.max(-1.25, Math.min(1.25, pState.pitch - e.movementY * sens));
+        pState.flyFlight = null;
       } else if (isDraggingLook) {
         dragDistance += Math.abs(e.movementX) + Math.abs(e.movementY);
-        pState.yaw -= e.movementX * sens * 1.15;
-        pState.pitch = Math.max(
-          -1.35,
-          Math.min(1.35, pState.pitch - e.movementY * sens * 1.15)
-        );
+        pState.yaw -= e.movementX * sens * 1.35;
+        pState.pitch = Math.max(-1.25, Math.min(1.25, pState.pitch - e.movementY * sens * 1.35));
         pointerDownPos = { x: e.clientX, y: e.clientY };
+        pState.flyFlight = null;
       }
     };
 
@@ -1035,7 +1431,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         );
         raycaster.setFromCamera(clickNdc, camera);
         const hits = raycaster.intersectObjects(interactableMeshes, false);
-        if (hits.length > 0 && hits[0].distance < 48) {
+        if (hits.length > 0 && hits[0].distance < 52) {
           const hitObj = hits[0].object;
           if (hitObj.userData?.isOnThisDayPortal) {
             callbacksRef.current.onOpenOnThisDayModal();
@@ -1063,6 +1459,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       if (!container) return;
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
+      if (w < 2 || h < 2) return;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -1071,7 +1468,9 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     renderer.domElement.addEventListener('mousedown', onMouseDown);
+    renderer.domElement.addEventListener('dblclick', onDoubleClick);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('resize', onResize);
@@ -1079,6 +1478,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     // 10. Animation Loop
     let animId = 0;
     let lastTime = performance.now();
+    let startTime = lastTime;
     let frameCounter = 0;
     let tourIndex = 0;
     let lastReportedTourIndex = -1;
@@ -1101,28 +1501,34 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
     const animate = (now: number) => {
       animId = requestAnimationFrame(animate);
-      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      const dt = Math.min(0.06, (now - lastTime) / 1000);
+      const elapsed = (now - startTime) / 1000;
       lastTime = now;
       frameCounter++;
 
-      portalRing.rotation.z = now * 0.0006;
-      portalDisc.scale.setScalar(1 + Math.sin(now * 0.0025) * 0.03);
+      if (portalRing && portalDisc) {
+        portalRing.rotation.z = now * 0.0006;
+        portalDisc.scale.setScalar(1 + Math.sin(now * 0.0025) * 0.03);
+      }
 
       for (const dw of doorwayRecords) {
-        dw.swirlMat.uniforms.uTime.value = now * 0.001;
+        dw.swirlMat.uniforms.uTime.value = elapsed;
       }
 
-      if (Math.abs(camera.fov - settingsRef.current.fov) > 0.5) {
-        camera.fov = settingsRef.current.fov;
-        camera.updateProjectionMatrix();
-      }
+      // Dynamic fog density update
+      fog.density = (settingsRef.current.fogDensity || 0.012) * fogMult;
+      gradePass.uniforms.time.value = elapsed;
+      bloomPass.enabled = settingsRef.current.cinematicBloom;
+
+      const walking = isWalkWorld(worldId, spaceClusterMode);
+      const sprinting = keysPressed.has('ShiftLeft') || keysPressed.has('ShiftRight');
 
       // Smooth Fly-To Teleport Arc
       if (pState.flyFlight) {
         const fl = pState.flyFlight;
         fl.elapsed += dt;
         const rawT = Math.min(1, fl.elapsed / fl.duration);
-        const ease = rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+        const ease = rawT * rawT * (3 - 2 * rawT);
         pState.position.lerpVectors(fl.fromPos, fl.toPos, ease);
         pState.position.y += Math.sin(rawT * Math.PI) * fl.arcHeight;
         pState.yaw = fl.fromYaw + (fl.toYaw - fl.fromYaw) * ease;
@@ -1152,23 +1558,17 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           callbacksRef.current.onAutoTourPhotoChange(targetPhoto);
         }
 
-        const artPos = targetRec.group.position;
-        let vantage: THREE.Vector3;
-        if (targetRec.placement.isBillboard) {
-          const dirFromOrigin = artPos.clone().normalize();
-          if (dirFromOrigin.lengthSq() < 0.01) dirFromOrigin.set(0, 0, 1);
-          vantage = artPos.clone().addScaledVector(dirFromOrigin, 3.3);
-        } else {
-          const normal = new THREE.Vector3(0, 0, 1).applyEuler(targetRec.group.rotation);
-          vantage = artPos.clone().addScaledVector(normal, 2.85);
-          vantage.y = 1.75;
-        }
+        const artPos = targetRec.basePosition;
+        const dist = Math.max(2.3, targetRec.placement.scale[1] * 1.45);
+        const vantage = targetRec.placement.isBillboard
+          ? new THREE.Vector3(artPos.x, artPos.y, artPos.z + dist)
+          : artPos.clone().addScaledVector(targetRec.normal, dist);
 
         pState.position.lerp(vantage, Math.min(1, dt * 2.2));
         tourLookTarget.lerp(artPos, Math.min(1, dt * 3.4));
         camera.position.copy(pState.position);
         camera.lookAt(tourLookTarget);
-        // Sync yaw/pitch so leaving Auto-Tour doesn't snap the camera
+
         const ldx = tourLookTarget.x - pState.position.x;
         const ldy = tourLookTarget.y - pState.position.y;
         const ldz = tourLookTarget.z - pState.position.z;
@@ -1180,59 +1580,61 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           callbacksRef.current.onAutoTourPhotoChange(null);
         }
 
-        const baseSpeed = (settingsRef.current.moveSpeed || 7.5) * (isSpace ? 1.65 : 1);
-        const sprintMult =
-          keysPressed.has('ShiftLeft') || keysPressed.has('ShiftRight') ? 2.15 : 1;
-        const moveStep = baseSpeed * sprintMult * dt;
+        // Q / R yaw turn keys (from Monarch)
+        if (keysPressed.has('KeyQ')) pState.yaw += 1.25 * dt;
+        if (keysPressed.has('KeyR')) pState.yaw -= 1.25 * dt;
 
-        const forward = new THREE.Vector3(
-          -Math.sin(pState.yaw),
-          isSpace ? Math.sin(pState.pitch) : 0,
-          -Math.cos(pState.yaw)
-        ).normalize();
-        const right = new THREE.Vector3(
-          Math.cos(pState.yaw),
-          0,
-          -Math.sin(pState.yaw)
-        ).normalize();
+        const baseSpeed = (settingsRef.current.moveSpeed || 7.5) * (walking ? 0.52 : 0.85);
+        const sprintMult = sprinting ? 1.9 : 1;
+        const mag = baseSpeed * sprintMult;
 
-        let moved = false;
-        if (keysPressed.has('KeyW') || keysPressed.has('ArrowUp')) {
-          pState.position.addScaledVector(forward, moveStep);
-          moved = true;
+        let forwardInput =
+          (keysPressed.has('KeyW') || keysPressed.has('ArrowUp') ? 1 : 0) -
+          (keysPressed.has('KeyS') || keysPressed.has('ArrowDown') ? 1 : 0);
+        if (!walking && settingsRef.current.autoGlide) {
+          forwardInput += 1;
         }
-        if (keysPressed.has('KeyS') || keysPressed.has('ArrowDown')) {
-          pState.position.addScaledVector(forward, -moveStep);
-          moved = true;
-        }
-        if (keysPressed.has('KeyD') || keysPressed.has('ArrowRight')) {
-          pState.position.addScaledVector(right, moveStep);
-          moved = true;
-        }
-        if (keysPressed.has('KeyA') || keysPressed.has('ArrowLeft')) {
-          pState.position.addScaledVector(right, -moveStep);
-          moved = true;
-        }
+        const strafeInput =
+          (keysPressed.has('KeyD') || keysPressed.has('ArrowRight') ? 1 : 0) -
+          (keysPressed.has('KeyA') || keysPressed.has('ArrowLeft') ? 1 : 0);
 
-        if (isSpace) {
-          if (keysPressed.has('Space') || keysPressed.has('KeyE')) {
-            pState.position.y += moveStep * 0.85;
-          }
-          if (
-            keysPressed.has('ControlLeft') ||
-            keysPressed.has('KeyC') ||
-            keysPressed.has('KeyQ')
-          ) {
-            pState.position.y -= moveStep * 0.85;
-          }
+        const cp = Math.cos(pState.pitch);
+        const fx = -Math.sin(pState.yaw);
+        const fz = -Math.cos(pState.yaw);
+        const rx = Math.cos(pState.yaw);
+        const rz = -Math.sin(pState.yaw);
+
+        let targetVx = 0;
+        let targetVy = 0;
+        let targetVz = 0;
+
+        if (!walking) {
+          const rise =
+            (keysPressed.has('Space') || keysPressed.has('KeyE') ? 1 : 0) -
+            (keysPressed.has('KeyC') || keysPressed.has('ControlLeft') || keysPressed.has('ControlRight')
+              ? 1
+              : 0);
+          targetVx = (fx * cp * forwardInput + rx * strafeInput) * mag;
+          targetVy = (Math.sin(pState.pitch) * forwardInput + rise) * mag;
+          targetVz = (fz * cp * forwardInput + rz * strafeInput) * mag;
         } else {
-          pState.position.y = 1.7;
-          if (moved && settingsRef.current.collideWithWalls) {
-            resolveWallCollisions(pState.position, layout.walls, 0.3);
-          }
+          targetVx = (fx * forwardInput + rx * strafeInput) * mag;
+          targetVz = (fz * forwardInput + rz * strafeInput) * mag;
         }
 
-        // Walk-through doorway trigger (check before wall push so threshold is reachable)
+        // Smooth velocity inertia & damping (Monarch feel)
+        const blend = 1 - Math.exp(-dt * 8.0);
+        pState.velocity.x += (targetVx - pState.velocity.x) * blend;
+        pState.velocity.y += (targetVy - pState.velocity.y) * blend;
+        pState.velocity.z += (targetVz - pState.velocity.z) * blend;
+
+        pState.position.x += pState.velocity.x * dt;
+        pState.position.y += pState.velocity.y * dt;
+        pState.position.z += pState.velocity.z * dt;
+
+        const speedLen = pState.velocity.length();
+
+        // Doorway threshold check before wall collision pushes the player back
         if (isDoorways && doorwayRecords.length > 0 && now > doorwayCooldownUntil) {
           for (const dw of doorwayRecords) {
             const dPos = dw.descriptor.position;
@@ -1242,7 +1644,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
             const nz = Math.cos(dw.descriptor.rotationY);
             const normalDist = Math.abs(dx * nx + dz * nz);
             const lateralDist = Math.abs(dx * nz - dz * nx);
-            if (normalDist < 0.88 && lateralDist < dw.descriptor.width * 0.44) {
+            if (normalDist < 0.92 && lateralDist < dw.descriptor.width * 0.44) {
               doorwayCooldownUntil = now + 2500;
               callbacksRef.current.onEnterDoorway?.(
                 dw.descriptor.targetNodeId,
@@ -1253,21 +1655,92 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           }
         }
 
-        camera.position.copy(pState.position);
+        if (walking) {
+          if (settingsRef.current.collideWithWalls) {
+            if (solidBlocks.length > 0) {
+              resolveBlockCollisions(pState.position, solidBlocks, 0.32);
+            }
+            if (isTown && layout.walls.length > 0) {
+              resolveWallCollisions(pState.position, layout.walls, 0.3);
+            }
+          }
+          pState.position.y += (1.65 - pState.position.y) * Math.min(1, dt * 8);
+        } else if (layout.loop) {
+          // Seamless Infinite Vortex Tunnel Z-wraparound
+          while (pState.position.z <= layout.loop.minZ) {
+            pState.position.z += layout.loop.span;
+          }
+          while (pState.position.z > layout.loop.minZ + layout.loop.span) {
+            pState.position.z -= layout.loop.span;
+          }
+        }
+
+        // Subtle head-bob & dynamic sprint FOV kick (Monarch feel)
+        const moving = speedLen > 0.45;
+        if (moving) {
+          pState.bobPhase += dt * (sprinting ? 8.2 : walking ? 6.2 : 1.6);
+        }
+        pState.bobAmp += ((moving ? 1 : 0) - pState.bobAmp) * Math.min(1, dt * 4);
+        const bobV = Math.sin(pState.bobPhase) * (walking ? 0.018 : 0.01) * pState.bobAmp;
+        const bobL = Math.cos(pState.bobPhase * 0.5) * (walking ? 0.011 : 0.005) * pState.bobAmp;
+
+        camera.position.set(
+          pState.position.x + rx * bobL,
+          pState.position.y + bobV,
+          pState.position.z + rz * bobL
+        );
         const lookTarget = new THREE.Vector3(
-          pState.position.x - Math.sin(pState.yaw) * Math.cos(pState.pitch),
-          pState.position.y + Math.sin(pState.pitch),
-          pState.position.z - Math.cos(pState.yaw) * Math.cos(pState.pitch)
+          camera.position.x - Math.sin(pState.yaw) * cp,
+          camera.position.y + Math.sin(pState.pitch),
+          camera.position.z - Math.cos(pState.yaw) * cp
         );
         camera.lookAt(lookTarget);
+
+        const baseFov = settingsRef.current.fov || 68;
+        const targetFov = sprinting && speedLen > 1.2 ? baseFov + 4 : baseFov;
+        if (Math.abs(camera.fov - targetFov) > 0.05) {
+          camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 4.5);
+          camera.updateProjectionMatrix();
+        }
       }
 
-      // Drop glowing floor breadcrumbs in Labyrinth Maze mode
-      if (isMaze && mazeSubMode === 'labyrinth' && frameCounter % 18 === 0) {
-        const flatPos = new THREE.Vector3(camera.position.x, 0.03, camera.position.z);
-        const tooClose = breadcrumbPositions.some(
-          (bp) => bp.distanceToSquared(flatPos) < 2.2
-        );
+      // Move keyLight shadow frustum & dust motes + dream rings with the player
+      keyLight.position.set(pState.position.x + 6, pState.position.y + 12, pState.position.z + 5);
+      keyLight.target.position.set(pState.position.x, 0.2, pState.position.z - 2);
+
+      const dustAttr = dustGeo.getAttribute('position');
+      const dustArr = dustAttr.array as Float32Array;
+      for (let i = 0; i < dustCount; i++) {
+        const ox = dustOrigin[i * 3];
+        const oy = dustOrigin[i * 3 + 1];
+        const oz = dustOrigin[i * 3 + 2];
+        dustArr[i * 3] = pState.position.x + ox + Math.sin(elapsed * 0.08 + i) * 0.12;
+        dustArr[i * 3 + 1] = pState.position.y + oy + Math.sin(elapsed * 0.12 + ox) * 0.06;
+        dustArr[i * 3 + 2] = pState.position.z + oz + Math.cos(elapsed * 0.07 + i) * 0.12;
+      }
+      dustAttr.needsUpdate = true;
+
+      if (showDreamRings) {
+        const follow = Math.min(1, dt * 0.25);
+        dreamAnchor.position.x += (pState.position.x - dreamAnchor.position.x) * follow;
+        dreamAnchor.position.z += (pState.position.z - dreamAnchor.position.z) * follow;
+        dreamAnchor.position.y = 1.4 + Math.sin(elapsed * 0.12) * 0.06;
+        for (const piece of dreamPieces) {
+          piece.mesh.rotation.y += dt * piece.spin * 0.28;
+          piece.mesh.rotation.x += dt * piece.spin * 0.08;
+        }
+      }
+
+      for (const pm of pulseMeshes) {
+        const mat = pm.material as THREE.MeshBasicMaterial;
+        const pulse = 0.85 + Math.sin(elapsed * 0.8) * 0.15;
+        mat.opacity = pulse;
+      }
+
+      // Drop glowing floor breadcrumbs in Carved Labyrinth mode
+      if (isCarvedLabyrinth && frameCounter % 18 === 0) {
+        const flatPos = new THREE.Vector3(camera.position.x, 0.045, camera.position.z);
+        const tooClose = breadcrumbPositions.some((bp) => bp.distanceToSquared(flatPos) < 2.2);
         if (!tooClose) {
           breadcrumbPositions.push(flatPos);
           const crumb = new THREE.Mesh(crumbGeo, crumbMat);
@@ -1277,7 +1750,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         }
       }
 
-      // Update Billboard orientations, Hover scale, and Progressive LOD Texture Streaming
+      // Update Billboard orientations, Floating bob, Hover scale, and Progressive LOD Texture Streaming
       for (let i = 0; i < photoRecords.length; i++) {
         const rec = photoRecords[i];
         const photo = photosByIdRef.current.get(rec.photoId);
@@ -1285,12 +1758,11 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
         rec.favBadge.visible = Boolean(photo.favorite);
 
-        // If a newly generated video/GIF poster arrived, reset LOD so the fresh poster streams in
         const thumbKey = `${photo.thumb256Url || ''}|${photo.thumb1024Url || ''}`;
         if (thumbKey !== rec.lastThumbKey) {
           rec.lastThumbKey = thumbKey;
           rec.currentLod = 'none';
-          rec.artMat.color.set(photo.dominantHex || '#888888');
+          rec.artMat.color.set(photo.dominantHex || '#3a342c');
         }
 
         const shouldBillboard =
@@ -1301,12 +1773,12 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
             : rec.placement.isBillboard;
 
         if (shouldBillboard) {
-          rec.group.lookAt(camera.position);
-        } else {
-          rec.group.rotation.set(...rec.placement.rotation);
+          rec.group.quaternion.copy(camera.quaternion);
+          rec.group.position.copy(rec.basePosition);
+          rec.group.position.y +=
+            Math.sin(elapsed * 0.45 + (rec.placement.phase || 0)) * 0.035;
         }
 
-        // Subtle hover scale lift
         const targetScale = hoveredRecord === rec ? 1.05 : 1.0;
         const curScale = rec.group.scale.x;
         if (Math.abs(curScale - targetScale) > 0.002) {
@@ -1314,7 +1786,6 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           rec.group.scale.setScalar(next);
         }
 
-        // Update live video progress bar & play badge visibility
         if (rec.playBadge) {
           rec.playBadge.visible = !rec.liveActive;
         }
@@ -1330,11 +1801,13 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           }
         }
 
-        // Stagger LOD distance checks across frames
-        if (!rec.liveActive && (i + frameCounter) % 10 === 0) {
-          const distSq = rec.group.position.distanceToSquared(camera.position);
+        if (!rec.liveActive && (i + frameCounter) % 8 === 0) {
+          let distSq = rec.group.position.distanceToSquared(camera.position);
+          if (rec.twinGroup) {
+            distSq = Math.min(distSq, rec.twinGroup.position.distanceToSquared(camera.position));
+          }
           const desiredLod: 'high' | 'low' | 'none' =
-            distSq < 260 ? 'high' : distSq < 4200 ? 'low' : 'none';
+            distSq < 320 ? 'high' : distSq < 5200 ? 'low' : 'none';
 
           if (desiredLod !== 'none' && rec.currentLod !== desiredLod) {
             const tex = sharedTextureStreamer.getOrLoadTexture(
@@ -1413,14 +1886,12 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         for (const c of videoCandidates.slice(0, maxVids)) desiredIds.add(c.photo.id);
         for (const c of gifCandidates.slice(0, 10)) desiredIds.add(c.photo.id);
 
-        // Release frames that left view or exceeded budget
         for (const rec of photoRecords) {
           if (liveManager.has(rec.photoId) && !desiredIds.has(rec.photoId)) {
             releaseRecordLive(rec);
           }
         }
 
-        // Acquire and bind ready textures for active candidates
         for (const c of [...videoCandidates.slice(0, maxVids), ...gifCandidates.slice(0, 10)]) {
           const entry = liveManager.acquire(c.photo, {
             spatialAudio: settingsRef.current.spatialAudio,
@@ -1445,10 +1916,9 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
       liveManager.tick(now);
 
-      // Space signs softly face player
       for (const sEntry of signMeshes) {
         if (sEntry.isSpaceSign) {
-          sEntry.mesh.lookAt(camera.position);
+          sEntry.obj.lookAt(camera.position);
         }
       }
 
@@ -1465,7 +1935,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         const hits = raycaster.intersectObjects(interactableMeshes, false);
 
         let nextHovered: PhotoMeshRecord | null = null;
-        if (hits.length > 0 && hits[0].distance < 38) {
+        if (hits.length > 0 && hits[0].distance < 42) {
           const hitPhotoId = hits[0].object.userData?.photoId;
           if (hitPhotoId) {
             nextHovered = photoRecords.find((r) => r.photoId === hitPhotoId) || null;
@@ -1478,7 +1948,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           }
           hoveredRecord = nextHovered;
           if (hoveredRecord) {
-            hoveredRecord.artMesh.position.z = 0.06;
+            hoveredRecord.artMesh.position.z = 0.055;
             const p = photosByIdRef.current.get(hoveredRecord.photoId) || null;
             callbacksRef.current.onHoverPhoto(p, hoveredRecord.placement);
           } else {
@@ -1487,20 +1957,30 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         }
       }
 
-      // Report player position, yaw, and current room title to HUD & Minimap (every 6th frame)
+      // Report player position, yaw, compass heading, and current room title (every 6th frame)
       if (frameCounter % 6 === 0) {
         let activeRoomTitle =
-          worldId === 'space'
-            ? `Aether Expanse · ${spaceClusterMode.replace('-', ' ')}`
+          worldId === 'tunnel'
+            ? 'Infinite Vortex Tunnel'
+            : worldId === 'runway'
+            ? 'Chronological Date Runway'
+            : worldId === 'space'
+            ? spaceClusterMode === 'float'
+              ? 'Aether Drift Cloud'
+              : spaceClusterMode === 'spiral'
+              ? 'Helix Ribbon Spiral'
+              : spaceClusterMode === 'color-vibe'
+              ? '3D Color / Vibe Spectrum'
+              : 'Folder Galaxies'
             : worldId === 'timeline'
             ? 'Timeline Town Promenade'
             : worldId === 'maze'
             ? mazeSubMode === 'hallway'
               ? 'Chronological Hallway'
-              : 'The Memory Labyrinth'
+              : 'Carved Labyrinth'
             : worldId === 'doorways'
             ? layout.rooms[0]?.title || 'Doorway Halls'
-            : 'Grand Sanctuary Promenade';
+            : 'Enfilade Sanctuary Rooms';
 
         for (const rm of layout.rooms) {
           if (
@@ -1517,11 +1997,12 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         callbacksRef.current.onPlayerTransformChange(
           [camera.position.x, camera.position.y, camera.position.z],
           pState.yaw,
-          activeRoomTitle
+          activeRoomTitle,
+          compassHeadingOf(pState.yaw)
         );
       }
 
-      if (settingsRef.current.cinematicBloom) {
+      if (settingsRef.current.cinematicBloom || isDream) {
         composer.render();
       } else {
         renderer.render(scene, camera);
@@ -1534,13 +2015,16 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       cancelAnimationFrame(animId);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       renderer.domElement.removeEventListener('mousedown', onMouseDown);
+      renderer.domElement.removeEventListener('dblclick', onDoubleClick);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('resize', onResize);
 
       liveManager.releaseAll();
       composer.dispose();
+      disposableCleanup.forEach((fn) => fn());
       disposableGeometries.forEach((g) => g.dispose());
       disposableMaterials.forEach((m) => m.dispose());
       disposableTextures.forEach((t) => t.dispose());
@@ -1553,6 +2037,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     spaceClusterMode,
     mazeSubMode,
     settings.frameStyle,
+    settings.lookMode,
     settings.dynamicRoomLighting,
   ]);
 
@@ -1561,7 +2046,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       ref={containerRef}
       id="ritual-3d-viewport"
       className="ritual-viewport-canvas"
-      title="Drag mouse to look around · WASD / Arrow Keys to move · Click any photograph, video or doorway to inspect or enter"
+      title="WASD / Arrows to move · Drag or Double-Click to look · Q/R to turn · Click any work or doorway"
     />
   );
 };

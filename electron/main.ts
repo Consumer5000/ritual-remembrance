@@ -163,6 +163,21 @@ app.whenReady().then(() => {
     return libraryState();
   });
 
+  ipcMain.handle('ritual:addFolderPaths', async (_evt, rawPaths: string[]) => {
+    if (!store || !Array.isArray(rawPaths)) return null;
+    for (const raw of rawPaths) {
+      if (!raw || typeof raw !== 'string') continue;
+      const resolved = path.resolve(raw.trim());
+      const st = await fs.promises.stat(resolved).catch(() => null);
+      if (!st) continue;
+      const folder = st.isDirectory() ? resolved : path.dirname(resolved);
+      await store.addFolder(folder, (scanned, total) => {
+        mainWindow?.webContents.send('ritual:scanProgress', { folder, scanned, total });
+      });
+    }
+    return libraryState();
+  });
+
   ipcMain.handle('ritual:removeFolder', async (_evt, folderPath: string) => {
     if (!store) return null;
     store.removeFolder(folderPath);

@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { PhotoItem } from '../types/photo';
-import { renderDemoPhotoCanvas } from './proceduralArtTexture';
 
 type LodLevel = 'low' | 'high';
 
@@ -11,8 +10,9 @@ interface CachedTextureEntry {
 }
 
 /**
- * GPU-friendly LOD Texture Streamer with strict LRU memory caps.
- * Streams 256px thumbnails at mid-range and 1024px high-res textures when nearby.
+ * GPU-friendly LOD Texture Streamer with strict LRU memory caps (480 low + 160 high).
+ * Streams 256px thumbnails at mid-range and 1024px high-res textures when nearby,
+ * with anisotropic filtering so angled gallery walls stay razor-sharp.
  * Never passes a raw video `fullUrl` to `THREE.TextureLoader`.
  */
 export class TextureStreamer {
@@ -21,6 +21,11 @@ export class TextureStreamer {
   private loadingKeys = new Set<string>();
   private maxHighRes = 160;
   private maxLowRes = 480;
+  private anisotropy = 4;
+
+  public setMaxAnisotropy(maxAniso: number): void {
+    this.anisotropy = Math.max(1, Math.min(8, maxAniso || 4));
+  }
 
   public peek(photoId: string): THREE.Texture | null {
     return (
@@ -28,6 +33,10 @@ export class TextureStreamer {
       this.cache.get(`${photoId}_low`)?.texture ??
       null
     );
+  }
+
+  public getLoadedCount(): number {
+    return this.cache.size;
   }
 
   public getOrLoadTexture(
@@ -48,17 +57,6 @@ export class TextureStreamer {
       return fallbackLow;
     }
 
-    if (photo.isDemo && !photo.thumb256Url && !photo.fullUrl) {
-      const canvas = renderDemoPhotoCanvas(photo, lod === 'high' ? 1024 : 256);
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-      tex.magFilter = THREE.LinearFilter;
-      this.storeInCache(key, tex, lod);
-      if (onLoaded) onLoaded(tex);
-      return tex;
-    }
-
     const imageFull = photo.mediaType === 'video' ? undefined : photo.fullUrl;
     const url =
       lod === 'high'
@@ -75,6 +73,7 @@ export class TextureStreamer {
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.minFilter = THREE.LinearMipmapLinearFilter;
         tex.magFilter = THREE.LinearFilter;
+        tex.anisotropy = this.anisotropy;
         this.storeInCache(key, tex, lod);
         if (onLoaded) onLoaded(tex);
       },

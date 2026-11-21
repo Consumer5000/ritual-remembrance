@@ -60,16 +60,18 @@ export const MinimapRadar: React.FC<MinimapRadarProps> = ({
       ctx.stroke();
     }
 
-    // Draw On This Day Portal ring
-    const [ox, oy] = toScreen(
-      layout.onThisDayPortal.position[0],
-      layout.onThisDayPortal.position[2]
-    );
-    ctx.strokeStyle = '#f3be68';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(ox, oy, 5, 0, Math.PI * 2);
-    ctx.stroke();
+    // Draw On This Day Portal ring if present
+    if (layout.onThisDayPortal) {
+      const [ox, oy] = toScreen(
+        layout.onThisDayPortal.position[0],
+        layout.onThisDayPortal.position[2]
+      );
+      ctx.strokeStyle = '#d7b56d';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(ox, oy, 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     // Draw photo dots colored by their dominant hex
     for (const pl of layout.placements) {

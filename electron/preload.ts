@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('ritualAPI', {
   isDesktopApp: true,
   getInitialState: () => ipcRenderer.invoke('ritual:getInitialState'),
   selectFolder: () => ipcRenderer.invoke('ritual:selectFolder'),
+  addFolderPaths: (folderPaths: string[]) =>
+    ipcRenderer.invoke('ritual:addFolderPaths', folderPaths),
   removeFolder: (folderPath: string) =>
     ipcRenderer.invoke('ritual:removeFolder', folderPath),
   updatePhoto: (

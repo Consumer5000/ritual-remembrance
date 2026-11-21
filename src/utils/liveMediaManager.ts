@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { PhotoItem } from '../types/photo';
-import { renderDemoPhotoCanvas } from './proceduralArtTexture';
 
 interface VideoEntry {
   kind: 'video';
@@ -26,18 +25,7 @@ interface AnimatedEntry {
   failed: boolean;
 }
 
-interface ProceduralEntry {
-  kind: 'procedural';
-  photo: PhotoItem;
-  canvas: HTMLCanvasElement;
-  texture: THREE.CanvasTexture;
-  phase: number;
-  lastTick: number;
-  ready: boolean;
-  failed: boolean;
-}
-
-export type LiveEntry = VideoEntry | AnimatedEntry | ProceduralEntry;
+export type LiveEntry = VideoEntry | AnimatedEntry;
 
 export interface AcquireOptions {
   spatialAudio: boolean;
@@ -47,9 +35,9 @@ export interface AcquireOptions {
 }
 
 /**
- * Owns live <video> elements (THREE.VideoTexture + optional PositionalAudio),
- * WebCodecs ImageDecoder loops for animated GIF/WebP, and procedural motion canvases
- * for demo reels. Call `release(id)` when a frame leaves view to free decoders and GPU slots.
+ * Owns live <video> elements (THREE.VideoTexture + optional PositionalAudio) and
+ * WebCodecs ImageDecoder loops for animated GIF/WebP.
+ * Call `release(id)` when a frame leaves view to free decoders and GPU slots.
  */
 export class LiveMediaManager {
   private entries = new Map<string, LiveEntry>();
@@ -65,26 +53,6 @@ export class LiveMediaManager {
   public acquire(photo: PhotoItem, opts: AcquireOptions): LiveEntry | null {
     const existing = this.entries.get(photo.id);
     if (existing) return existing;
-
-    if (photo.isDemo && !photo.fullUrl) {
-      const canvas = renderDemoPhotoCanvas(photo, 384, 0);
-      const texture = new THREE.CanvasTexture(canvas);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.minFilter = THREE.LinearFilter;
-      texture.magFilter = THREE.LinearFilter;
-      const entry: ProceduralEntry = {
-        kind: 'procedural',
-        photo,
-        canvas,
-        texture,
-        phase: Math.random() * Math.PI * 2,
-        lastTick: performance.now(),
-        ready: true,
-        failed: false,
-      };
-      this.entries.set(photo.id, entry);
-      return entry;
-    }
 
     if (photo.mediaType === 'video') {
       if (!photo.fullUrl || photo.unplayable) return null;
@@ -219,7 +187,6 @@ export class LiveMediaManager {
         img.close?.();
 
         if (!entry.texture) {
-          // Create CanvasTexture AFTER canvas has its final dimensions (Three uses texStorage2D).
           const tex = new THREE.CanvasTexture(entry.canvas);
           tex.colorSpace = THREE.SRGBColorSpace;
           tex.minFilter = THREE.LinearFilter;
@@ -245,28 +212,17 @@ export class LiveMediaManager {
         if (entry.decoder && !entry.decoding && now >= entry.nextFrameAt && entry.frameCount > 1) {
           this.stepAnimated(entry, now);
         }
-      } else if (entry.kind === 'procedural') {
-        if (now - entry.lastTick >= 66) {
-          entry.phase += (now - entry.lastTick) * 0.0018;
-          entry.lastTick = now;
-          renderDemoPhotoCanvas(entry.photo, 384, entry.phase, entry.canvas);
-          entry.texture.needsUpdate = true;
-        }
       }
     }
   }
 
-  /** Normalized playback progress 0..1 for a live video or procedural reel. */
+  /** Normalized playback progress 0..1 for a live video. */
   public progress(photoId: string): number | null {
     const entry = this.entries.get(photoId);
     if (!entry || !entry.ready) return null;
     if (entry.kind === 'video') {
       const d = entry.video.duration;
       return d > 0 && Number.isFinite(d) ? (entry.video.currentTime % d) / d : 0;
-    }
-    if (entry.kind === 'procedural' && entry.photo.mediaType === 'video') {
-      const d = entry.photo.durationSec || 12;
-      return ((entry.phase / 0.0018 / 1000) % d) / d;
     }
     return null;
   }
@@ -304,8 +260,6 @@ export class LiveMediaManager {
         // ignore
       }
       entry.texture?.dispose();
-    } else {
-      entry.texture.dispose();
     }
   }
 
