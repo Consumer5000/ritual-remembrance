@@ -4,11 +4,15 @@
 
 ---
 
-## Quick Start (Windows — Double-Click & Run)
+## Quick Start (Windows — Desktop Icon + 1-Click Updates)
 
-### Option A — From GitHub Source ZIP
-1. Extract the folder anywhere on your PC (requires [Node.js LTS](https://nodejs.org/)).
-2. Double-click **`Launch Ritual Remembrance.bat`** (installs dependencies on first run and launches the desktop app), **or** double-click **`Build Windows EXE.bat`** to generate your standalone portable `release\win-unpacked\Ritual Remembrance.exe`.
+### Option A — Desktop Icon + In-App GitHub Updates (Recommended)
+1. Clone this repository (`git clone https://github.com/Consumer5000/ritual-remembrance.git`) — requires [Node.js LTS](https://nodejs.org/).
+2. Double-click **`Install Desktop Icon.bat`** once to pin the custom **Ritual Remembrance** sanctuary icon to your Desktop.
+   - Launches silently with no lingering console window, single-instance focus, and **smart launch** (skips redundant `npm install` / `npm run build` when nothing changed).
+3. Inside the app, click the **SHA / `Update (N)`** button in the top-right bar to check GitHub `main`, see new commits, and **Update & Relaunch** in one click.
+
+*(You can also double-click `Launch Ritual Remembrance.bat` directly, or `Build Windows EXE.bat` to generate a standalone portable `.exe`.)*
 
 ### Option B — From Terminal
 ```bash

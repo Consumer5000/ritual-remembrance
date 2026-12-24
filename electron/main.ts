@@ -1,8 +1,18 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
+import { execFile } from 'child_process';
 import { Readable } from 'stream';
 import { GeneratedThumbPayload, LibraryStore } from './libraryStore';
+import { applyUpdate, checkForUpdates } from './updater';
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+// Ensure clicking the Desktop icon twice restores the open sanctuary instead of spawning duplicates
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
 
 // Full GPU utilisation for WebGL2 / Three.js and hardware video decode
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
@@ -115,6 +125,7 @@ function libraryState() {
 }
 
 function createWindow(): void {
+  const iconPath = path.join(__dirname, '../assets/ritual-remembrance.ico');
   mainWindow = new BrowserWindow({
     width: 1520,
     height: 940,
@@ -122,6 +133,7 @@ function createWindow(): void {
     minHeight: 700,
     backgroundColor: '#090a0d',
     title: 'Ritual Remembrance',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -130,6 +142,13 @@ function createWindow(): void {
       webSecurity: true,
       backgroundThrottling: false,
     },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
   });
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
@@ -221,6 +240,41 @@ app.whenReady().then(() => {
       return true;
     }
     return false;
+  });
+
+  ipcMain.handle('ritual:checkUpdates', async () => checkForUpdates(REPO_ROOT));
+
+  ipcMain.handle('ritual:applyUpdate', async () => {
+    const res = await applyUpdate(REPO_ROOT, (message) => {
+      mainWindow?.webContents.send('ritual:updateProgress', { message });
+    });
+    if (res.ok && res.needsRestart) {
+      setTimeout(() => {
+        app.relaunch();
+        app.exit(0);
+      }, 650);
+    }
+    return res;
+  });
+
+  ipcMain.handle('ritual:installDesktopShortcut', async () => {
+    return new Promise((resolve, reject) => {
+      const scriptPath = path.join(REPO_ROOT, 'scripts', 'install-shortcut.mjs');
+      execFile('node', [scriptPath], { cwd: REPO_ROOT, windowsHide: true }, (err, stdout, stderr) => {
+        if (err) {
+          reject(new Error((stderr || stdout || err.message).trim()));
+          return;
+        }
+        resolve({ ok: true, message: stdout.trim() || 'Desktop shortcut created.' });
+      });
+    });
+  });
+
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
   });
 
   createWindow();

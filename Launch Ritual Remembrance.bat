@@ -1,5 +1,5 @@
 @echo off
-title Ritual Remembrance — Launcher
+title Ritual Remembrance — Smart Launcher
 cd /d "%~dp0"
 
 where node >nul 2>nul
@@ -12,23 +12,10 @@ if %errorlevel% neq 0 (
   exit /b 1
 )
 
-if not exist "node_modules" (
-  echo.
-  echo  First-time setup: installing dependencies...
-  echo.
-  call npm install
-  if %errorlevel% neq 0 (
-    echo.
-    echo  npm install failed. Please check your internet connection and try again.
-    pause
-    exit /b 1
-  )
-)
-
 echo.
 echo  Starting Ritual Remembrance...
 echo.
-call npm start
+node "%~dp0scripts\smart-launch.mjs"
 if %errorlevel% neq 0 (
   echo.
   echo  Ritual Remembrance exited with an error.

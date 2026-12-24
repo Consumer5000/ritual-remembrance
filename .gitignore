@@ -5,3 +5,5 @@ release/
 *.log
 .DS_Store
 Thumbs.db
+.ritual-build-stamp.json
+.ritual-install-meta.json

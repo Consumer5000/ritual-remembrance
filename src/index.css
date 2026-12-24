@@ -1587,3 +1587,6 @@ body,
 }
 
 
+
+@keyframes ritual-spin { to { transform: rotate(360deg); } }
+.spin-icon { animation: ritual-spin 0.9s linear infinite; }
