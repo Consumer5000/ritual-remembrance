@@ -21,6 +21,7 @@ import {
   Orbit,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Search,
   Sliders,
@@ -62,6 +63,7 @@ import { buildFolderTree } from './worlds/folderTree';
 import { Canvas3DWorld } from './components/Canvas3DWorld';
 import { PhotoInspectorModal } from './components/PhotoInspectorModal';
 import { MinimapRadar } from './components/MinimapRadar';
+import { UpdateModal, RitualUpdateStatus } from './components/UpdateModal';
 import {
   extractFilesFromDataTransfer,
   processBrowserFileList,
@@ -124,6 +126,10 @@ declare global {
       }>;
       showInExplorer: (filePath: string) => Promise<boolean>;
       openExternalApp: (filePath: string) => Promise<boolean>;
+      checkUpdates: () => Promise<RitualUpdateStatus>;
+      applyUpdate: () => Promise<{ ok: boolean; updatedToSha: string; message: string; needsRestart: boolean }>;
+      installDesktopShortcut: () => Promise<{ ok: boolean; message: string }>;
+      onUpdateProgress: (cb: (data: { message: string }) => void) => () => void;
       onScanProgress: (
         cb: (data: { folder: string; scanned: number; total: number }) => void
       ) => () => void;
@@ -232,6 +238,12 @@ export const App: React.FC = () => {
   const [spaceClusterMode, setSpaceClusterMode] = useState<SpaceClusterMode>('float');
   const [mazeSubMode, setMazeSubMode] = useState<MazeSubMode>('labyrinth');
   const [zenHudHidden, setZenHudHidden] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<RitualUpdateStatus | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [updateProgressMsg, setUpdateProgressMsg] = useState<string | null>(null);
+  const [updateErrorMsg, setUpdateErrorMsg] = useState<string | null>(null);
 
   // World 2: Doorway Halls state
   const [doorwayNodeId, setDoorwayNodeId] = useState<string>('folder:root');
@@ -1162,6 +1174,69 @@ export const App: React.FC = () => {
   const activeScrubberPhoto = filteredPhotos[activeScrubberIndex] || null;
   const hasLibrary = photos.length > 0;
 
+  const handleCheckUpdates = useCallback(async (silent = false) => {
+    if (!window.ritualAPI?.checkUpdates) return;
+    if (!silent) {
+      setCheckingUpdates(true);
+      setUpdateErrorMsg(null);
+      setUpdateProgressMsg(null);
+    }
+    try {
+      const res = await window.ritualAPI.checkUpdates();
+      setUpdateStatus(res);
+    } catch (err: any) {
+      if (!silent) setUpdateErrorMsg(String(err?.message || err));
+    } finally {
+      if (!silent) setCheckingUpdates(false);
+    }
+  }, []);
+
+  const handleApplyUpdate = useCallback(async () => {
+    if (!window.ritualAPI?.applyUpdate) return;
+    setApplyingUpdate(true);
+    setUpdateErrorMsg(null);
+    setUpdateProgressMsg('Starting update from GitHub…');
+    try {
+      const res = await window.ritualAPI.applyUpdate();
+      if (!res.ok) {
+        setUpdateErrorMsg(res.message);
+        setUpdateProgressMsg(null);
+        setApplyingUpdate(false);
+      } else {
+        setUpdateProgressMsg(res.message);
+      }
+    } catch (err: any) {
+      setUpdateErrorMsg(String(err?.message || err));
+      setUpdateProgressMsg(null);
+      setApplyingUpdate(false);
+    }
+  }, []);
+
+  const handleInstallShortcut = useCallback(async () => {
+    if (!window.ritualAPI?.installDesktopShortcut) return;
+    setUpdateErrorMsg(null);
+    try {
+      const res = await window.ritualAPI.installDesktopShortcut();
+      setUpdateProgressMsg(res.message || 'Desktop shortcut created!');
+    } catch (err: any) {
+      setUpdateErrorMsg(`Shortcut error: ${String(err?.message || err)}`);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktopApp) return;
+    const unsub = window.ritualAPI?.onUpdateProgress?.((data) => {
+      if (data?.message) setUpdateProgressMsg(data.message);
+    });
+    const timer = window.setTimeout(() => {
+      void handleCheckUpdates(true);
+    }, 3000);
+    return () => {
+      window.clearTimeout(timer);
+      unsub?.();
+    };
+  }, [isDesktopApp, handleCheckUpdates]);
+
   return (
     <div className="ritual-app-shell">
       <input
@@ -1350,6 +1425,26 @@ export const App: React.FC = () => {
               >
                 <RotateCcw size={14} />
                 <span>Undo ({undoStack.length})</span>
+              </button>
+            )}
+
+            {isDesktopApp && (
+              <button
+                type="button"
+                id="check-updates-btn"
+                className={`hud-action-btn ${updateStatus?.updateAvailable ? 'active-gold' : ''}`}
+                onClick={() => {
+                  setUpdateModalOpen(true);
+                  void handleCheckUpdates(false);
+                }}
+                title="Check GitHub for updates or pin Desktop shortcut"
+              >
+                <RefreshCw size={14} />
+                <span>
+                  {updateStatus?.updateAvailable
+                    ? `Update (${updateStatus.behindCount})`
+                    : updateStatus?.currentSha || 'Updates'}
+                </span>
               </button>
             )}
           </div>
@@ -2656,6 +2751,20 @@ export const App: React.FC = () => {
           onToggleHidden={handleToggleHidden}
           onToggleAlbum={handleToggleAlbum}
           onCreateAlbum={handleCreateAlbum}
+        />
+      )}
+
+      {updateModalOpen && (
+        <UpdateModal
+          status={updateStatus}
+          checking={checkingUpdates}
+          updating={applyingUpdate}
+          progressMessage={updateProgressMsg}
+          errorMessage={updateErrorMsg}
+          onClose={() => setUpdateModalOpen(false)}
+          onCheck={() => void handleCheckUpdates(false)}
+          onApply={() => void handleApplyUpdate()}
+          onInstallShortcut={() => void handleInstallShortcut()}
         />
       )}
     </div>

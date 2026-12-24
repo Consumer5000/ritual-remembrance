@@ -20,6 +20,14 @@ contextBridge.exposeInMainWorld('ritualAPI', {
     ipcRenderer.invoke('ritual:showInExplorer', filePath),
   openExternalApp: (filePath: string) =>
     ipcRenderer.invoke('ritual:openExternalApp', filePath),
+  checkUpdates: () => ipcRenderer.invoke('ritual:checkUpdates'),
+  applyUpdate: () => ipcRenderer.invoke('ritual:applyUpdate'),
+  installDesktopShortcut: () => ipcRenderer.invoke('ritual:installDesktopShortcut'),
+  onUpdateProgress: (callback: (data: { message: string }) => void) => {
+    const listener = (_event: any, data: any) => callback(data);
+    ipcRenderer.on('ritual:updateProgress', listener);
+    return () => ipcRenderer.removeListener('ritual:updateProgress', listener);
+  },
   onScanProgress: (
     callback: (data: { folder: string; scanned: number; total: number }) => void
   ) => {

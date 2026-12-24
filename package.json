@@ -46,10 +46,12 @@
     },
     "files": [
       "dist/**/*",
-      "dist-electron/**/*"
+      "dist-electron/**/*",
+      "assets/**/*"
     ],
     "asar": true,
     "win": {
+      "icon": "assets/ritual-remembrance.ico",
       "target": [
         {
           "target": "zip",
