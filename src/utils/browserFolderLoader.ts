@@ -18,13 +18,28 @@ const SUPPORTED = new Set<string>([...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS]);
 export async function extractFilesFromDataTransfer(
   dataTransfer: DataTransfer
 ): Promise<{ files: File[]; nativeFolderPaths: string[] }> {
-  const nativeFolderPaths: string[] = [];
+  const nativePathSet = new Set<string>();
   const rawFiles = Array.from(dataTransfer.files || []);
+  const getPathForFile = (window as any)?.ritualAPI?.getPathForFile;
   for (const f of rawFiles) {
-    const electronPath = (f as any).path;
-    if (typeof electronPath === 'string' && electronPath.length > 0) {
-      nativeFolderPaths.push(electronPath);
+    let electronPath = '';
+    if (typeof getPathForFile === 'function') {
+      try {
+        electronPath = getPathForFile(f) || '';
+      } catch {
+        electronPath = '';
+      }
     }
+    if (!electronPath && typeof (f as any).path === 'string') {
+      electronPath = (f as any).path;
+    }
+    if (electronPath && electronPath.length > 0) {
+      nativePathSet.add(electronPath);
+    }
+  }
+  const nativeFolderPaths = Array.from(nativePathSet);
+  if (nativeFolderPaths.length > 0) {
+    return { files: [], nativeFolderPaths };
   }
 
   const items = Array.from(dataTransfer.items || []);

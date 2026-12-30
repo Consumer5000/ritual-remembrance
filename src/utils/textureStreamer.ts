@@ -19,9 +19,14 @@ export class TextureStreamer {
   private loader = new THREE.TextureLoader();
   private cache = new Map<string, CachedTextureEntry>();
   private loadingKeys = new Set<string>();
+  private evictedTextures = new WeakSet<THREE.Texture>();
   private maxHighRes = 160;
   private maxLowRes = 480;
   private anisotropy = 4;
+
+  public isEvicted(tex: THREE.Texture | null | undefined): boolean {
+    return Boolean(tex && this.evictedTextures.has(tex));
+  }
 
   public setMaxAnisotropy(maxAniso: number): void {
     this.anisotropy = Math.max(1, Math.min(8, maxAniso || 4));
@@ -106,6 +111,7 @@ export class TextureStreamer {
     entries.sort((a, b) => a[1].lastUsed - b[1].lastUsed);
     const toRemove = entries.slice(0, entries.length - limit);
     for (const [k, entry] of toRemove) {
+      this.evictedTextures.add(entry.texture);
       entry.texture.dispose();
       this.cache.delete(k);
     }
@@ -117,6 +123,7 @@ export class TextureStreamer {
       this.loadingKeys.delete(k);
       const entry = this.cache.get(k);
       if (entry) {
+        this.evictedTextures.add(entry.texture);
         entry.texture.dispose();
         this.cache.delete(k);
       }
@@ -125,6 +132,7 @@ export class TextureStreamer {
 
   public disposeAll(): void {
     for (const entry of this.cache.values()) {
+      this.evictedTextures.add(entry.texture);
       entry.texture.dispose();
     }
     this.cache.clear();

@@ -1590,3 +1590,119 @@ body,
 
 @keyframes ritual-spin { to { transform: rotate(360deg); } }
 .spin-icon { animation: ritual-spin 0.9s linear infinite; }
+
+.folder-feedback-toast {
+  position: absolute;
+  top: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, 90vw);
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(30, 27, 23, 0.96);
+  border: 1px solid var(--border-gold);
+  color: var(--accent-gold-bright);
+  font-size: 0.8rem;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58);
+  z-index: 95;
+}
+
+.folder-feedback-toast button {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+}
+
+.folder-feedback-toast button:hover {
+  color: var(--text-primary);
+}
+
+.webgl-fallback-notice {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: radial-gradient(circle at center, #201c17, #0d0c0a);
+  color: var(--text-primary);
+  text-align: center;
+}
+
+.webgl-fallback-notice h3 {
+  font-family: var(--font-serif);
+  font-size: 1.5rem;
+  color: var(--accent-gold-bright);
+}
+
+.webgl-fallback-notice p {
+  max-width: 480px;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 1440px) {
+  .ritual-topbar {
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .brand-cluster {
+    min-width: 150px;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .brand-name {
+    font-size: 0.92rem;
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+  }
+
+  .brand-sub {
+    font-size: 0.64rem;
+    white-space: nowrap;
+  }
+
+  .world-tabs {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 4px;
+  }
+
+  .world-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .world-tab-btn {
+    padding: 6px 9px;
+    gap: 5px;
+    font-size: 0.72rem;
+    flex-shrink: 0;
+  }
+
+  .topbar-actions {
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .hud-action-btn {
+    padding: 6px 8px;
+    gap: 5px;
+    font-size: 0.72rem;
+  }
+}
+

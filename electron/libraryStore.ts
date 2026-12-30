@@ -261,7 +261,10 @@ export class LibraryStore {
     };
     const target = norm(filePath);
     const roots = [this.thumbDir, ...this.folders].map(norm);
-    return roots.some((root) => target === root || target.startsWith(root + path.sep));
+    return roots.some((root) => {
+      const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+      return target === root || target.startsWith(prefix);
+    });
   }
 
   // ---------------------------------------------------------------- folders
@@ -280,15 +283,23 @@ export class LibraryStore {
   }
 
   public removeFolder(folderPath: string): StoredPhotoRecord[] {
+    const norm = (p: string) => {
+      const r = path.resolve(p);
+      return process.platform === 'win32' ? r.toLowerCase() : r;
+    };
     const normalized = path.resolve(folderPath);
-    this.folders = this.folders.filter((f) => f !== normalized);
-    const watcher = this.watchers.get(normalized);
-    if (watcher) {
-      watcher.close();
-      this.watchers.delete(normalized);
+    const normTarget = norm(normalized);
+    const prefix = normTarget.endsWith(path.sep) ? normTarget : normTarget + path.sep;
+    this.folders = this.folders.filter((f) => norm(f) !== normTarget);
+    for (const [key, watcher] of this.watchers.entries()) {
+      if (norm(key) === normTarget) {
+        watcher.close();
+        this.watchers.delete(key);
+      }
     }
     for (const [id, rec] of this.records.entries()) {
-      if (rec.filePath.startsWith(normalized + path.sep)) this.records.delete(id);
+      const recPath = norm(rec.filePath);
+      if (recPath === normTarget || recPath.startsWith(prefix)) this.records.delete(id);
     }
     this.saveToDisk();
     return this.getPhotos();
@@ -634,7 +645,10 @@ export class LibraryStore {
       if (!cleanName.toLowerCase().endsWith(origExt.toLowerCase())) cleanName += origExt;
       const targetPath = path.join(path.dirname(existing.filePath), cleanName);
       if (targetPath !== existing.filePath) {
-        if (fs.existsSync(targetPath)) {
+        const sameIgnoreCase =
+          process.platform === 'win32' &&
+          targetPath.toLowerCase() === existing.filePath.toLowerCase();
+        if (!sameIgnoreCase && fs.existsSync(targetPath)) {
           throw new Error(`A file named "${cleanName}" already exists in that folder.`);
         }
         await fs.promises.rename(existing.filePath, targetPath);

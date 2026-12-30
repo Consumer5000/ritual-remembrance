@@ -80,6 +80,7 @@ declare global {
   interface Window {
     ritualAPI?: {
       isDesktopApp: boolean;
+      getPathForFile?: (file: File) => string;
       getInitialState: () => Promise<{
         folders: string[];
         photos: PhotoItem[];
@@ -118,7 +119,7 @@ declare global {
           durationSec?: number;
           unplayable?: boolean;
         }
-      ) => Promise<{ updated?: PhotoItem }>;
+      ) => Promise<{ updated?: PhotoItem } | PhotoItem>;
       undo: () => Promise<{
         restored?: PhotoItem;
         removedPhotoId?: string;
@@ -220,6 +221,25 @@ export const App: React.FC = () => {
   const [isDragOver, setIsDragOver] = useState(false);
   const dragDepthRef = useRef(0);
   const [pastedPathDraft, setPastedPathDraft] = useState('');
+  const [folderFeedback, setFolderFeedback] = useState<string | null>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
+  const showFolderFeedback = useCallback((msg: string) => {
+    setFolderFeedback(msg);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setFolderFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 5000);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   // Custom Albums & Hidden marks persisted locally (Monarch Plaza feature)
   const [userMarksState, setUserMarksState] = useState<StoredMarksState>(loadInitialMarks);
@@ -317,11 +337,14 @@ export const App: React.FC = () => {
     window.ritualAPI
       .getInitialState()
       .then((state) => {
+        setFolders(state.folders || []);
+        setUndoStack(state.undoStack || []);
         if (state.photos && state.photos.length > 0) {
           setPhotos(state.photos);
-          setFolders(state.folders);
-          setUndoStack(state.undoStack || []);
         }
+      })
+      .catch((err: any) => {
+        showFolderFeedback(`Failed to load saved library: ${String(err?.message || err)}`);
       })
       .finally(() => setIsInitialLoading(false));
 
@@ -332,7 +355,7 @@ export const App: React.FC = () => {
       }
     });
     return unsub;
-  }, []);
+  }, [showFolderFeedback]);
 
   // Global Drag-and-Drop Folder ingestion (works on Welcome Stage and inside 3D worlds)
   useEffect(() => {
@@ -360,36 +383,46 @@ export const App: React.FC = () => {
       if (!e.dataTransfer) return;
 
       void (async () => {
-        setScanStatus('Reading dropped folder...');
-        const { files, nativeFolderPaths } = await extractFilesFromDataTransfer(
-          e.dataTransfer!
-        );
-        if (window.ritualAPI?.addFolderPaths && nativeFolderPaths.length > 0) {
-          const res = await window.ritualAPI.addFolderPaths(nativeFolderPaths);
-          setScanStatus(null);
-          if (res && res.photos.length > 0) {
-            queuedThumbIdsRef.current.clear();
-            setPhotos(res.photos);
-            setFolders(res.folders);
-            setUndoStack(res.undoStack || []);
-          }
-          return;
-        }
-        if (files.length > 0) {
-          const { folderName, photos: loaded } = await processBrowserFileList(
-            files,
-            (done, total) => {
-              setScanStatus(`Indexing ${done} / ${total} items...`);
-            }
+        try {
+          setScanStatus('Reading dropped folder...');
+          const { files, nativeFolderPaths } = await extractFilesFromDataTransfer(
+            e.dataTransfer!
           );
-          setScanStatus(null);
-          if (loaded.length > 0) {
-            queuedThumbIdsRef.current.clear();
-            setPhotos(loaded);
-            setFolders([folderName]);
+          if (window.ritualAPI?.addFolderPaths && nativeFolderPaths.length > 0) {
+            const res = await window.ritualAPI.addFolderPaths(nativeFolderPaths);
+            setScanStatus(null);
+            if (res && res.photos.length > 0) {
+              queuedThumbIdsRef.current.clear();
+              setPhotos(res.photos);
+              setFolders(res.folders);
+              setUndoStack(res.undoStack || []);
+            } else {
+              showFolderFeedback('No supported photos or videos were found in the dropped folder.');
+            }
+            return;
           }
-        } else {
+          if (files.length > 0) {
+            const { folderName, photos: loaded } = await processBrowserFileList(
+              files,
+              (done, total) => {
+                setScanStatus(`Indexing ${done} / ${total} items...`);
+              }
+            );
+            setScanStatus(null);
+            if (loaded.length > 0) {
+              queuedThumbIdsRef.current.clear();
+              setPhotos(loaded);
+              setFolders([folderName]);
+            } else {
+              showFolderFeedback('No supported photos or videos were found in the dropped files.');
+            }
+          } else {
+            setScanStatus(null);
+            showFolderFeedback('No readable folder or media files were found in that drop.');
+          }
+        } catch (err: any) {
           setScanStatus(null);
+          showFolderFeedback(`Could not open dropped folder: ${String(err?.message || err)}`);
         }
       })();
     };
@@ -404,7 +437,7 @@ export const App: React.FC = () => {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, []);
+  }, [showFolderFeedback]);
 
   // Background thumbnail/poster generator for videos, GIFs, and WebP
   const thumbQueueRef = useRef(createTaskQueue(2));
@@ -449,8 +482,9 @@ export const App: React.FC = () => {
               unplayable: gen.unplayable,
             };
             const res = await window.ritualAPI.saveGeneratedThumb(p.id, payload);
-            if (res?.updated) {
-              pendingThumbPatchesRef.current.set(p.id, res.updated);
+            const updated = (res as any)?.updated ?? ((res as any)?.id ? (res as any) : null);
+            if (updated) {
+              pendingThumbPatchesRef.current.set(p.id, updated);
               return;
             }
           } catch {
@@ -491,9 +525,10 @@ export const App: React.FC = () => {
             height: gen.height,
             durationSec: gen.durationSec,
           });
-          if (res?.updated) {
+          const updated = (res as any)?.updated ?? ((res as any)?.id ? (res as any) : null);
+          if (updated) {
             sharedTextureStreamer.invalidatePhoto(photoId);
-            setPhotos((prev) => prev.map((p) => (p.id === photoId ? res.updated! : p)));
+            setPhotos((prev) => prev.map((p) => (p.id === photoId ? updated : p)));
             return;
           }
         } catch {
@@ -1072,12 +1107,20 @@ export const App: React.FC = () => {
 
   const handleAddFolderClick = async () => {
     if (window.ritualAPI) {
-      const res = await window.ritualAPI.selectFolder();
-      if (res && res.photos.length > 0) {
-        queuedThumbIdsRef.current.clear();
-        setPhotos(res.photos);
-        setFolders(res.folders);
-        setUndoStack(res.undoStack || []);
+      try {
+        const res = await window.ritualAPI.selectFolder();
+        if (!res) return;
+        if (res.photos.length > 0) {
+          queuedThumbIdsRef.current.clear();
+          setPhotos(res.photos);
+          setFolders(res.folders);
+          setUndoStack(res.undoStack || []);
+        } else {
+          showFolderFeedback('No supported photos or videos were found in the selected folder.');
+        }
+      } catch (err: any) {
+        setScanStatus(null);
+        showFolderFeedback(`Could not open folder: ${String(err?.message || err)}`);
       }
     } else {
       browserDirInputRef.current?.click();
@@ -1086,17 +1129,24 @@ export const App: React.FC = () => {
 
   const handleUsePastedFolderPath = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = pastedPathDraft.trim();
+    const clean = pastedPathDraft.trim().replace(/^["']+|["']+$/g, '');
     if (!clean || !window.ritualAPI?.addFolderPaths) return;
-    setScanStatus(`Opening ${clean}...`);
-    const res = await window.ritualAPI.addFolderPaths([clean]);
-    setScanStatus(null);
-    if (res && res.photos.length > 0) {
-      queuedThumbIdsRef.current.clear();
-      setPhotos(res.photos);
-      setFolders(res.folders);
-      setUndoStack(res.undoStack || []);
-      setPastedPathDraft('');
+    try {
+      setScanStatus(`Opening ${clean}...`);
+      const res = await window.ritualAPI.addFolderPaths([clean]);
+      setScanStatus(null);
+      if (res && res.photos.length > 0) {
+        queuedThumbIdsRef.current.clear();
+        setPhotos(res.photos);
+        setFolders(res.folders);
+        setUndoStack(res.undoStack || []);
+        setPastedPathDraft('');
+      } else {
+        showFolderFeedback('No supported photos or videos were found at that path.');
+      }
+    } catch (err: any) {
+      setScanStatus(null);
+      showFolderFeedback(`Could not open path: ${String(err?.message || err)}`);
     }
   };
 
@@ -1105,18 +1155,27 @@ export const App: React.FC = () => {
   ) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
-    setScanStatus(`Scanning ${fileList.length} files...`);
-    const { folderName, photos: loaded } = await processBrowserFileList(
-      fileList,
-      (done, total) => {
-        setScanStatus(`Indexing ${done} / ${total} items...`);
+    try {
+      setScanStatus(`Scanning ${fileList.length} files...`);
+      const { folderName, photos: loaded } = await processBrowserFileList(
+        fileList,
+        (done, total) => {
+          setScanStatus(`Indexing ${done} / ${total} items...`);
+        }
+      );
+      setScanStatus(null);
+      if (loaded.length > 0) {
+        queuedThumbIdsRef.current.clear();
+        setPhotos(loaded);
+        setFolders([folderName]);
+      } else {
+        showFolderFeedback('No supported photos or videos were found in the selected folder.');
       }
-    );
-    setScanStatus(null);
-    if (loaded.length > 0) {
-      queuedThumbIdsRef.current.clear();
-      setPhotos(loaded);
-      setFolders([folderName]);
+    } catch (err: any) {
+      setScanStatus(null);
+      showFolderFeedback(`Could not scan folder: ${String(err?.message || err)}`);
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -1256,6 +1315,19 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {folderFeedback && (
+        <div className="folder-feedback-toast" role="status" aria-live="polite">
+          <span>{folderFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setFolderFeedback(null)}
+            aria-label="Dismiss message"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* Main 3D WebGL2 Canvas */}
       <Canvas3DWorld
         layout={worldLayout}
@@ -1265,6 +1337,9 @@ export const App: React.FC = () => {
         mazeSubMode={mazeSubMode}
         settings={settings}
         isAutoTourActive={isAutoTourActive}
+        isUiBlocked={Boolean(
+          selectedPhoto || updateModalOpen || surfaceMode === 'index' || !hasLibrary
+        )}
         teleportTarget={teleportTarget}
         onSelectPhoto={(p) => setSelectedPhotoId(p.id)}
         onHoverPhoto={(p, pl) =>

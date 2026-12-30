@@ -139,22 +139,27 @@ export function installDesktopShortcut() {
   const icon = ensureIconFile();
   if (process.platform === 'win32') {
     const vbsPath = path.join(REPO_ROOT, 'Launch-Desktop.vbs');
-    const desktop = path.join(process.env.USERPROFILE || os.homedir(), 'Desktop');
-    const lnkPath = path.join(desktop, 'Ritual Remembrance.lnk');
     const esc = (s) => String(s).replace(/'/g, "''");
     const ps =
       "$ws = New-Object -ComObject WScript.Shell; " +
-      `$s = $ws.CreateShortcut('${esc(lnkPath)}'); ` +
-      "$s.TargetPath = 'wscript.exe'; " +
+      "$desktop = $ws.SpecialFolders.Item('Desktop'); " +
+      "if (-not $desktop) { $desktop = [Environment]::GetFolderPath('Desktop') }; " +
+      "$lnkPath = Join-Path $desktop 'Ritual Remembrance.lnk'; " +
+      "$s = $ws.CreateShortcut($lnkPath); " +
+      "$s.TargetPath = Join-Path $env:SystemRoot 'System32\\wscript.exe'; " +
       `$s.Arguments = '"${esc(vbsPath)}"'; ` +
       `$s.WorkingDirectory = '${esc(REPO_ROOT)}'; ` +
       `$s.IconLocation = '${esc(icon)},0'; ` +
-      "$s.Description = 'Ritual Remembrance — 3D Photo & Video Sanctuary'; " +
-      '$s.Save()';
-    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
+      "$s.Description = 'Ritual Remembrance - 3D Photo & Video Sanctuary'; " +
+      '$s.Save(); ' +
+      'Write-Output $lnkPath';
+    const stdout = execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
       windowsHide: true,
+      encoding: 'utf8',
     });
-    return { ok: true, path: lnkPath, iconPath: icon };
+    const fallbackPath = path.join(process.env.USERPROFILE || os.homedir(), 'Desktop', 'Ritual Remembrance.lnk');
+    const actualPath = stdout.trim().split(/\r?\n/).filter(Boolean).pop() || fallbackPath;
+    return { ok: true, path: actualPath, iconPath: icon };
   }
 
   const desktopDir = path.join(os.homedir(), 'Desktop');

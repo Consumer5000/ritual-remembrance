@@ -32,6 +32,7 @@ interface Canvas3DWorldProps {
   mazeSubMode: MazeSubMode;
   settings: AppSettings;
   isAutoTourActive: boolean;
+  isUiBlocked?: boolean;
   teleportTarget: {
     position: [number, number, number];
     lookAt: [number, number, number];
@@ -300,6 +301,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
   mazeSubMode,
   settings,
   isAutoTourActive,
+  isUiBlocked = false,
   teleportTarget,
   onSelectPhoto,
   onHoverPhoto,
@@ -317,6 +319,18 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
   photosByIdRef.current = photosById;
   const autoTourRef = useRef(isAutoTourActive);
   autoTourRef.current = isAutoTourActive;
+  const uiBlockedRef = useRef(isUiBlocked);
+  const clearKeysRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    uiBlockedRef.current = isUiBlocked;
+    if (isUiBlocked) {
+      clearKeysRef.current?.();
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+    }
+  }, [isUiBlocked]);
 
   const callbacksRef = useRef({
     onSelectPhoto,
@@ -457,11 +471,35 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
       pState.flyFlight = null;
     }
 
+    let disposed = false;
     const shadowsOn = layout.placements.length > 0 && layout.placements.length <= 160;
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance',
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: false,
+          powerPreference: 'default',
+        });
+      } catch (err: any) {
+        container.innerHTML = '';
+        const notice = document.createElement('div');
+        notice.className = 'webgl-fallback-notice';
+        const heading = document.createElement('h3');
+        heading.textContent = 'WebGL 3D Renderer Unavailable';
+        const body = document.createElement('p');
+        body.textContent = `Could not initialize hardware or software WebGL rendering (${String(
+          err?.message || err || 'unknown error'
+        )}). Try updating graphics drivers or restarting the app.`;
+        notice.append(heading, body);
+        container.appendChild(notice);
+        return;
+      }
+    }
     const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
     renderer.setSize(width, height);
     renderer.setPixelRatio(pixelRatio);
@@ -471,6 +509,11 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     renderer.shadowMap.enabled = shadowsOn;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     sharedTextureStreamer.setMaxAnisotropy(renderer.capabilities.getMaxAnisotropy());
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
 
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
@@ -1035,6 +1078,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
           const coverPhoto = photosByIdRef.current.get(coverId);
           if (coverPhoto) {
             const tex = sharedTextureStreamer.getOrLoadTexture(coverPhoto, 'low', (loaded) => {
+              if (disposed) return;
               portalMat.map = loaded;
               portalMat.color.set('#ffffff');
               portalMat.needsUpdate = true;
@@ -1323,7 +1367,13 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     let hoveredRecord: PhotoMeshRecord | null = null;
     let doorwayCooldownUntil = performance.now() + 900;
 
+    clearKeysRef.current = () => {
+      keysPressed.clear();
+      isDraggingLook = false;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (uiBlockedRef.current) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'VIDEO') return;
 
@@ -1376,9 +1426,11 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
     const onBlur = () => {
       keysPressed.clear();
+      isDraggingLook = false;
     };
 
     const onMouseDown = (e: MouseEvent) => {
+      if (uiBlockedRef.current) return;
       if (e.button !== 0 && e.button !== 2) return;
       isDraggingLook = true;
       dragDistance = 0;
@@ -1389,10 +1441,12 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     };
 
     const onDoubleClick = () => {
+      if (uiBlockedRef.current) return;
       renderer.domElement.requestPointerLock?.();
     };
 
     const onMouseMove = (e: MouseEvent) => {
+      if (uiBlockedRef.current) return;
       const rect = renderer.domElement.getBoundingClientRect();
       mouseNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       mouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -1610,7 +1664,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
 
         if (!walking) {
           const rise =
-            (keysPressed.has('Space') || keysPressed.has('KeyE') ? 1 : 0) -
+            (keysPressed.has('Space') ? 1 : 0) -
             (keysPressed.has('KeyC') || keysPressed.has('ControlLeft') || keysPressed.has('ControlRight')
               ? 1
               : 0);
@@ -1759,9 +1813,16 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
         rec.favBadge.visible = Boolean(photo.favorite);
 
         const thumbKey = `${photo.thumb256Url || ''}|${photo.thumb1024Url || ''}`;
-        if (thumbKey !== rec.lastThumbKey) {
+        if (
+          thumbKey !== rec.lastThumbKey ||
+          (!rec.liveActive && sharedTextureStreamer.isEvicted(rec.artMat.map))
+        ) {
           rec.lastThumbKey = thumbKey;
           rec.currentLod = 'none';
+          if (!rec.liveActive) {
+            rec.artMat.map = null;
+            rec.artMat.needsUpdate = true;
+          }
           rec.artMat.color.set(photo.dominantHex || '#3a342c');
         }
 
@@ -1814,6 +1875,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
               photo,
               desiredLod,
               (loadedTex) => {
+                if (disposed || sharedTextureStreamer.isEvicted(loadedTex)) return;
                 if (!rec.liveActive) {
                   rec.artMat.map = loadedTex;
                   rec.artMat.color.set('#ffffff');
@@ -1822,7 +1884,7 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
                 rec.currentLod = desiredLod;
               }
             );
-            if (tex && rec.artMat.map !== tex) {
+            if (tex && !sharedTextureStreamer.isEvicted(tex) && rec.artMat.map !== tex) {
               rec.artMat.map = tex;
               rec.artMat.color.set('#ffffff');
               rec.artMat.needsUpdate = true;
@@ -2012,12 +2074,15 @@ export const Canvas3DWorld: React.FC<Canvas3DWorldProps> = ({
     animId = requestAnimationFrame(animate);
 
     return () => {
+      disposed = true;
+      clearKeysRef.current = null;
       cancelAnimationFrame(animId);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
       renderer.domElement.removeEventListener('mousedown', onMouseDown);
       renderer.domElement.removeEventListener('dblclick', onDoubleClick);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('resize', onResize);

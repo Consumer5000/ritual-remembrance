@@ -1,7 +1,14 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 contextBridge.exposeInMainWorld('ritualAPI', {
   isDesktopApp: true,
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
+  },
   getInitialState: () => ipcRenderer.invoke('ritual:getInitialState'),
   selectFolder: () => ipcRenderer.invoke('ritual:selectFolder'),
   addFolderPaths: (folderPaths: string[]) =>

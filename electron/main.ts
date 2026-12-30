@@ -17,7 +17,6 @@ if (!gotSingleInstanceLock) {
 // Full GPU utilisation for WebGL2 / Three.js and hardware video decode
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
 // Let wall-mounted videos start (with spatial audio) without a click first
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
@@ -56,8 +55,23 @@ function getMimeType(filePath: string): string {
   return MIME_TYPES[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
 }
 
-function fileStreamBody(filePath: string, start?: number, end?: number): any {
+function fileStreamBody(
+  filePath: string,
+  signal?: AbortSignal,
+  start?: number,
+  end?: number
+): any {
   const nodeStream = fs.createReadStream(filePath, start !== undefined ? { start, end } : undefined);
+  nodeStream.on('error', () => {
+    // Prevent unhandled stream errors when files disappear or clients seek/abort mid-read
+  });
+  if (signal) {
+    if (signal.aborted) {
+      nodeStream.destroy();
+    } else {
+      signal.addEventListener('abort', () => nodeStream.destroy(), { once: true });
+    }
+  }
   return Readable.toWeb(nodeStream);
 }
 
@@ -76,6 +90,7 @@ async function handleRitualRequest(request: Request): Promise<Response> {
     if (!stat || !stat.isFile()) return new Response('Not found', { status: 404 });
 
     const size = stat.size;
+    const isHead = request.method === 'HEAD';
     const baseHeaders: Record<string, string> = {
       'Content-Type': getMimeType(filePath),
       'Accept-Ranges': 'bytes',
@@ -99,20 +114,26 @@ async function handleRitualRequest(request: Request): Promise<Response> {
         if (start >= size || start > end) {
           return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
         }
-        return new Response(fileStreamBody(filePath, start, end), {
+        const headers = {
+          ...baseHeaders,
+          'Content-Range': `bytes ${start}-${end}/${size}`,
+          'Content-Length': String(end - start + 1),
+        };
+        if (isHead) return new Response(null, { status: 206, headers });
+        return new Response(fileStreamBody(filePath, request.signal, start, end), {
           status: 206,
-          headers: {
-            ...baseHeaders,
-            'Content-Range': `bytes ${start}-${end}/${size}`,
-            'Content-Length': String(end - start + 1),
-          },
+          headers,
         });
       }
     }
 
-    return new Response(fileStreamBody(filePath), {
+    const headers = { ...baseHeaders, 'Content-Length': String(size) };
+    if (isHead || size === 0) {
+      return new Response(null, { status: 200, headers });
+    }
+    return new Response(fileStreamBody(filePath, request.signal), {
       status: 200,
-      headers: { ...baseHeaders, 'Content-Length': String(size) },
+      headers,
     });
   } catch (err: any) {
     return new Response(String(err?.message || 'Error'), { status: 500 });
@@ -144,6 +165,15 @@ function createWindow(): void {
     },
   });
 
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+    mainWindow?.focus();
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    console.error('Renderer process gone:', details);
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {
       void shell.openExternal(url);
@@ -160,134 +190,196 @@ function createWindow(): void {
   });
 }
 
-app.whenReady().then(() => {
-  store = new LibraryStore(app.getPath('userData'));
-  protocol.handle('ritual', handleRitualRequest);
-
-  ipcMain.handle('ritual:getInitialState', async () => libraryState());
-
-  ipcMain.handle('ritual:selectFolder', async () => {
-    if (!store || !mainWindow) return null;
-    const result = await dialog.showOpenDialog(mainWindow, {
-      title: 'Select Photo & Video Folders for Ritual Remembrance',
-      properties: ['openDirectory', 'multiSelections'],
-    });
-    if (result.canceled || result.filePaths.length === 0) return null;
-
-    for (const folder of result.filePaths) {
-      await store.addFolder(folder, (scanned, total) => {
-        mainWindow?.webContents.send('ritual:scanProgress', { folder, scanned, total });
-      });
-    }
-    return libraryState();
-  });
-
-  ipcMain.handle('ritual:addFolderPaths', async (_evt, rawPaths: string[]) => {
-    if (!store || !Array.isArray(rawPaths)) return null;
-    for (const raw of rawPaths) {
-      if (!raw || typeof raw !== 'string') continue;
-      const resolved = path.resolve(raw.trim());
-      const st = await fs.promises.stat(resolved).catch(() => null);
-      if (!st) continue;
-      const folder = st.isDirectory() ? resolved : path.dirname(resolved);
-      await store.addFolder(folder, (scanned, total) => {
-        mainWindow?.webContents.send('ritual:scanProgress', { folder, scanned, total });
-      });
-    }
-    return libraryState();
-  });
-
-  ipcMain.handle('ritual:removeFolder', async (_evt, folderPath: string) => {
-    if (!store) return null;
-    store.removeFolder(folderPath);
-    return libraryState();
-  });
-
-  ipcMain.handle(
-    'ritual:updatePhoto',
-    async (
-      _evt,
-      photoId: string,
-      patch: any,
-      options: { keepOriginalBackup?: boolean; writeXmpSidecar?: boolean }
-    ) => {
-      if (!store) throw new Error('Library store not initialized');
-      return store.updatePhotoOnDisk(photoId, patch, options);
-    }
-  );
-
-  ipcMain.handle('ritual:saveGeneratedThumb', async (_evt, photoId: string, payload: GeneratedThumbPayload) => {
-    if (!store) throw new Error('Library store not initialized');
-    return store.saveGeneratedThumb(photoId, payload);
-  });
-
-  ipcMain.handle('ritual:undo', async () => {
-    if (!store) throw new Error('Library store not initialized');
-    return store.undoLastAction();
-  });
-
-  ipcMain.handle('ritual:showInExplorer', async (_evt, filePath: string) => {
-    if (filePath && fs.existsSync(filePath)) {
-      shell.showItemInFolder(filePath);
-      return true;
-    }
-    return false;
-  });
-
-  ipcMain.handle('ritual:openExternalApp', async (_evt, filePath: string) => {
-    if (filePath && fs.existsSync(filePath)) {
-      await shell.openPath(filePath);
-      return true;
-    }
-    return false;
-  });
-
-  ipcMain.handle('ritual:checkUpdates', async () => checkForUpdates(REPO_ROOT));
-
-  ipcMain.handle('ritual:applyUpdate', async () => {
-    const res = await applyUpdate(REPO_ROOT, (message) => {
-      mainWindow?.webContents.send('ritual:updateProgress', { message });
-    });
-    if (res.ok && res.needsRestart) {
-      setTimeout(() => {
-        app.relaunch();
-        app.exit(0);
-      }, 650);
-    }
-    return res;
-  });
-
-  ipcMain.handle('ritual:installDesktopShortcut', async () => {
-    return new Promise((resolve, reject) => {
-      const scriptPath = path.join(REPO_ROOT, 'scripts', 'install-shortcut.mjs');
-      execFile('node', [scriptPath], { cwd: REPO_ROOT, windowsHide: true }, (err, stdout, stderr) => {
-        if (err) {
-          reject(new Error((stderr || stdout || err.message).trim()));
-          return;
-        }
-        resolve({ ok: true, message: stdout.trim() || 'Desktop shortcut created.' });
-      });
-    });
-  });
-
+if (gotSingleInstanceLock) {
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
       mainWindow.focus();
     }
   });
 
-  createWindow();
+  app.whenReady().then(() => {
+    store = new LibraryStore(app.getPath('userData'));
+    protocol.handle('ritual', handleRitualRequest);
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    ipcMain.handle('ritual:getInitialState', async () => libraryState());
+
+    ipcMain.handle('ritual:selectFolder', async () => {
+      if (!store || !mainWindow) return null;
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: 'Select Photo & Video Folders for Ritual Remembrance',
+        properties: ['openDirectory', 'multiSelections'],
+      });
+      if (result.canceled || result.filePaths.length === 0) return null;
+
+      for (const folder of result.filePaths) {
+        await store.addFolder(folder, (scanned, total) => {
+          mainWindow?.webContents.send('ritual:scanProgress', { folder, scanned, total });
+        });
+      }
+      return libraryState();
+    });
+
+    ipcMain.handle('ritual:addFolderPaths', async (_evt, rawPaths: string[]) => {
+      if (!store || !Array.isArray(rawPaths)) return null;
+      let resolvedCount = 0;
+      for (const raw of rawPaths) {
+        if (!raw || typeof raw !== 'string') continue;
+        const cleaned = raw.trim().replace(/^["']+|["']+$/g, '');
+        if (!cleaned) continue;
+        const resolved = path.resolve(cleaned);
+        const st = await fs.promises.stat(resolved).catch(() => null);
+        if (!st) continue;
+        const folder = st.isDirectory() ? resolved : path.dirname(resolved);
+        await store.addFolder(folder, (scanned, total) => {
+          mainWindow?.webContents.send('ritual:scanProgress', { folder, scanned, total });
+        });
+        resolvedCount++;
+      }
+      if (resolvedCount === 0) {
+        throw new Error('Folder path was not found on disk.');
+      }
+      return libraryState();
+    });
+
+    ipcMain.handle('ritual:removeFolder', async (_evt, folderPath: string) => {
+      if (!store) return null;
+      store.removeFolder(folderPath);
+      return libraryState();
+    });
+
+    ipcMain.handle(
+      'ritual:updatePhoto',
+      async (
+        _evt,
+        photoId: string,
+        patch: any,
+        options: { keepOriginalBackup?: boolean; writeXmpSidecar?: boolean }
+      ) => {
+        if (!store) throw new Error('Library store not initialized');
+        return store.updatePhotoOnDisk(photoId, patch, options);
+      }
+    );
+
+    ipcMain.handle('ritual:saveGeneratedThumb', async (_evt, photoId: string, payload: GeneratedThumbPayload) => {
+      if (!store) throw new Error('Library store not initialized');
+      return { updated: store.saveGeneratedThumb(photoId, payload) };
+    });
+
+    ipcMain.handle('ritual:undo', async () => {
+      if (!store) throw new Error('Library store not initialized');
+      return store.undoLastAction();
+    });
+
+    ipcMain.handle('ritual:showInExplorer', async (_evt, filePath: string) => {
+      if (filePath && fs.existsSync(filePath)) {
+        shell.showItemInFolder(filePath);
+        return true;
+      }
+      return false;
+    });
+
+    ipcMain.handle('ritual:openExternalApp', async (_evt, filePath: string) => {
+      if (filePath && fs.existsSync(filePath)) {
+        await shell.openPath(filePath);
+        return true;
+      }
+      return false;
+    });
+
+    ipcMain.handle('ritual:checkUpdates', async () => checkForUpdates(REPO_ROOT, app.isPackaged));
+
+    ipcMain.handle('ritual:applyUpdate', async () => {
+      const res = await applyUpdate(
+        REPO_ROOT,
+        (message) => {
+          mainWindow?.webContents.send('ritual:updateProgress', { message });
+        },
+        app.isPackaged
+      );
+      if (res.ok && res.needsRestart) {
+        setTimeout(() => {
+          app.relaunch(app.isPackaged ? undefined : { args: [REPO_ROOT] });
+          app.exit(0);
+        }, 650);
+      }
+      return res;
+    });
+
+    ipcMain.handle('ritual:installDesktopShortcut', async () => {
+      if (app.isPackaged) {
+        if (process.platform === 'win32') {
+          return new Promise((resolve, reject) => {
+            const esc = (s: string) => String(s).replace(/'/g, "''");
+            const exePath = process.execPath;
+            const workDir = path.dirname(exePath);
+            const ps =
+              "$ws = New-Object -ComObject WScript.Shell; " +
+              "$desktop = $ws.SpecialFolders.Item('Desktop'); " +
+              "if (-not $desktop) { $desktop = [Environment]::GetFolderPath('Desktop') }; " +
+              "$lnkPath = Join-Path $desktop 'Ritual Remembrance.lnk'; " +
+              "$s = $ws.CreateShortcut($lnkPath); " +
+              `$s.TargetPath = '${esc(exePath)}'; ` +
+              `$s.WorkingDirectory = '${esc(workDir)}'; ` +
+              `$s.IconLocation = '${esc(exePath)},0'; ` +
+              "$s.Description = 'Ritual Remembrance - 3D Photo & Video Sanctuary'; " +
+              '$s.Save(); ' +
+              'Write-Output $lnkPath';
+            execFile(
+              'powershell',
+              ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+              { windowsHide: true, encoding: 'utf8' },
+              (err, stdout, stderr) => {
+                if (err) {
+                  reject(new Error((stderr || stdout || err.message).trim()));
+                  return;
+                }
+                const created = stdout.trim().split(/\r?\n/).filter(Boolean).pop();
+                resolve({
+                  ok: true,
+                  message: created ? `Desktop shortcut created: ${created}` : 'Desktop shortcut created.',
+                });
+              }
+            );
+          });
+        }
+        throw new Error('Pinning a Desktop shortcut from a packaged build is only supported on Windows.');
+      }
+
+      return new Promise((resolve, reject) => {
+        const scriptPath = path.join(REPO_ROOT, 'scripts', 'install-shortcut.mjs');
+        execFile(
+          process.execPath,
+          [scriptPath],
+          {
+            cwd: REPO_ROOT,
+            windowsHide: true,
+            env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+          },
+          (err, stdout, stderr) => {
+            if (err) {
+              reject(new Error((stderr || stdout || err.message).trim()));
+              return;
+            }
+            resolve({ ok: true, message: stdout.trim() || 'Desktop shortcut created.' });
+          }
+        );
+      });
+    });
+
+    createWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
   });
-});
 
-app.on('before-quit', () => {
-  store?.saveToDisk();
-});
+  app.on('before-quit', () => {
+    store?.saveToDisk();
+  });
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+}
