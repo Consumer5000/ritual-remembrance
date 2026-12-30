@@ -1,5 +1,5 @@
 @echo off
-title Ritual Remembrance — Build Portable Windows EXE
+title Ritual Remembrance - Build Portable Windows EXE
 cd /d "%~dp0"
 
 where node >nul 2>nul
@@ -11,7 +11,10 @@ if %errorlevel% neq 0 (
 
 if not exist "node_modules" (
   call npm install
-  if %errorlevel% neq 0 pause & exit /b 1
+  if %errorlevel% neq 0 (
+    pause
+    exit /b 1
+  )
 )
 
 call npm run pack:win

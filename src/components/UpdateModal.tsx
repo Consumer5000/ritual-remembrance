@@ -8,12 +8,13 @@ export interface RitualUpdateCommit {
 }
 
 export interface RitualUpdateStatus {
-  installMode: 'git' | 'zip';
+  installMode: 'git' | 'zip' | 'packaged';
   branch: string;
   currentSha: string;
   latestSha: string;
   behindCount: number;
   updateAvailable: boolean;
+  canSyncLatest?: boolean;
   dirty: boolean;
   commits: RitualUpdateCommit[];
   repoUrl: string;
@@ -158,11 +159,20 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           )}
 
-          {!checking && status?.updateAvailable && (
+          {!checking && (status?.updateAvailable || (status?.canSyncLatest && status.commits.length > 0)) && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ fontSize: 13, color: 'var(--accent-gold-bright)', fontWeight: 600 }}>
-                {status.behindCount} new commit{status.behindCount === 1 ? '' : 's'} ready →{' '}
-                <span style={{ fontFamily: 'monospace' }}>{status.latestSha}</span>
+                {status.updateAvailable ? (
+                  <>
+                    {status.behindCount} new commit{status.behindCount === 1 ? '' : 's'} ready →{' '}
+                    <span style={{ fontFamily: 'monospace' }}>{status.latestSha}</span>
+                  </>
+                ) : (
+                  <>
+                    Latest commits on {status.branch} →{' '}
+                    <span style={{ fontFamily: 'monospace' }}>{status.latestSha}</span>
+                  </>
+                )}
               </div>
               {status.commits.length > 0 && (
                 <div
@@ -281,7 +291,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               )}
             </div>
 
-            {status?.updateAvailable && (
+            {(status?.updateAvailable || status?.canSyncLatest) && (
               <button
                 type="button"
                 className="btn-primary-gold"
@@ -289,7 +299,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 disabled={updating || checking || status.dirty}
               >
                 {updating ? <Loader2 size={14} className="spin-icon" /> : <Download size={14} />}
-                <span>Update &amp; Relaunch</span>
+                <span>
+                  {!status.updateAvailable && status.canSyncLatest
+                    ? 'Sync Latest & Relaunch'
+                    : 'Update & Relaunch'}
+                </span>
               </button>
             )}
           </div>

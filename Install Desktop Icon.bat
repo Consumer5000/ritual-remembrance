@@ -1,5 +1,5 @@
 @echo off
-title Ritual Remembrance — Install Desktop Icon
+title Ritual Remembrance - Install Desktop Icon
 cd /d "%~dp0"
 
 where node >nul 2>nul
